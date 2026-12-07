@@ -1,0 +1,13 @@
+bin/
+obj/
+*.user
+.vs/
+# Built at release time, not committed.
+GameData/PhilsNetworks/Plugins/*.dll
+# Release zips.
+*.zip
+
+# In-game check output.
+Tests/InGame/bin/
+Tests/InGame/obj/
+Tests/InGame/out/

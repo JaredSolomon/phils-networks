@@ -1,0 +1,82 @@
+// Phil's Networks: what DETweaks knows about science routes, when it's installed.
+//
+// DETweaks (the Definitive Edition pack's plugin) works out the fastest route home for science and each link's speed.
+// From version 1.6 it offers them through DETweaks.RoutesApi, a class of plain static methods:
+//   bool Available()                                         its fastest-route setting is on
+//   bool LinkSpeed(Guid from, Guid to, out double mbPerSec)  one link's speed, the faster way
+//   Guid[] SciencePath(Guid ship)                            the route home after the ship: each stop, last = ground
+// They're found once at the main menu, by name, and kept as typed delegates. Without DETweaks (or with an older one)
+// the map still works: links are weighted by range to spare, and the focused ship shows only its control route.
+
+using System;
+using HarmonyLib;
+using UnityEngine;
+
+namespace PhilsNetworks
+{
+    public static class Routes
+    {
+        delegate bool SpeedFn(Guid from, Guid to, out double rate);
+
+        static Func<bool> available;
+        static SpeedFn speed;
+        static Func<Guid, Guid[]> sciencePath;
+        static bool failed;
+
+        // DETweaks' routes were found.
+        public static bool Bound { get; private set; }
+        // For the in-game check: false acts as if DETweaks weren't installed.
+        public static bool UseDETweaks = true;
+
+        public static void Bind()
+        {
+            Type api = AccessTools.TypeByName("DETweaks.RoutesApi");
+            if (api == null) return;
+            try
+            {
+                available = (Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>), AccessTools.Method(api, "Available", Type.EmptyTypes));
+                speed = (SpeedFn)Delegate.CreateDelegate(typeof(SpeedFn), AccessTools.Method(api, "LinkSpeed", new[] { typeof(Guid), typeof(Guid), typeof(double).MakeByRefType() }));
+                sciencePath = (Func<Guid, Guid[]>)Delegate.CreateDelegate(typeof(Func<Guid, Guid[]>), AccessTools.Method(api, "SciencePath", new[] { typeof(Guid) }));
+                Bound = true;
+            }
+            catch (Exception e)
+            {
+                Debug.Log("[PhilsNetworks] DETweaks.RoutesApi is there but not as expected (" + e.GetType().Name + "), so link speeds and science routes aren't used.");
+            }
+        }
+
+        // DETweaks' routes are on (its fastest-route setting) and haven't failed this session.
+        public static bool Available
+        {
+            get
+            {
+                if (!Bound || !UseDETweaks || failed) return false;
+                try { return available(); }
+                catch (Exception e) { Fail(e); return false; }
+            }
+        }
+
+        // One link's speed in MB/s, the faster way. False if not known.
+        public static bool LinkSpeed(Guid from, Guid to, out double rate)
+        {
+            rate = 0.0;
+            if (!Bound || !UseDETweaks || failed) return false;
+            try { return speed(from, to, out rate); }
+            catch (Exception e) { Fail(e); return false; }
+        }
+
+        // The focused ship's science route home: each stop after the ship, the last a ground station. Null if none.
+        public static Guid[] SciencePath(Guid ship)
+        {
+            if (!Bound || !UseDETweaks || failed) return null;
+            try { return sciencePath(ship); }
+            catch (Exception e) { Fail(e); return null; }
+        }
+
+        static void Fail(Exception e)
+        {
+            failed = true;
+            Debug.Log("[PhilsNetworks] DETweaks' routes failed (" + e.GetType().Name + ": " + e.Message + "), so this session links are weighted by range to spare and science routes aren't shown.");
+        }
+    }
+}

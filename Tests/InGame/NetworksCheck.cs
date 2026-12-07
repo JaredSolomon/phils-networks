@@ -1,0 +1,773 @@
+// NetworksCheck: throwaway in-game check of Phil's Networks. Not a mod; installed only for a D: test run, with the test
+// parts in NetworksTest.cfg. Does nothing unless <KSP>/NetworksCheck/run.flag exists. One launch, sandbox save
+// "zz_PhilsNet", RemoteTech as Phil plays it (Root, multiplier 0.5, relay rule off). DETweaks is not installed: this
+// file stands in for DETweaks 1.6's RoutesApi (test only, at the bottom), so the routes side can be checked too.
+// Ships laid out like Phil's network (all marked Relay unless said):
+//   zz Signal I-IV          keostationary ring, each dish aimed at both ring neighbours; Signal I also at KSC, and the
+//                           one facing Duna at Duna (the planet)
+//   zz Mun Signal I-III     Mun, 500 km equatorial, 120 degrees apart, dishes aimed at each other
+//   zz Kerbin-Mun Link I/II Kerbin polar at keostationary height (over the poles); dishes at both Mun-Kerbin links,
+//                           and one at a Signal (one way)
+//   zz Mun-Kerbin Link I/II Mun polar, 1,000 km up (over the poles); dishes at both Kerbin-Mun links, and one at a Mun
+//                           Signal (one way)
+//   zz Duna Relay           Duna, its dish aimed at the Signal facing it (one way)
+//   zz Cosmographer         probe, Kerbin polar 300 km, omni; zz Mun Probe: probe, Mun polar 300 km, omni
+// Checks: patched, and when it would stand aside (DETweaks' own map on, another mod's patch); a save made with
+// DETweaks' Networks map (a DENetworks record) carried over, that record left untouched; the window built once (no
+// rebuild, no move, no resize while nothing changes); brightness changes the drawn lines and nothing else; the map
+// switch; delete with its confirm; networks made from suggestions, renamed, recoloured, a ship ticked, all through the
+// window's own buttons; one line per pair of networks and each network's own links (worked out here from RemoteTech's
+// links); the focused ship's routes with and without DETweaks' routes; zoomed out; an error puts RemoteTech's lines
+// back; saved and loaded; flight map view. Screenshots of each look.
+// Output: <KSP>/NetworksCheck/results.log and *.png. Ends with [NETWORKS-CHECK-DONE] and quits KSP.
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using HarmonyLib;
+using PhilsNetworks;
+using UnityEngine;
+using RTApi = RemoteTech.API.API;
+
+[KSPAddon(KSPAddon.Startup.MainMenu, true)]
+public class NetworksCheck : MonoBehaviour
+{
+    const string SaveName = "zz_PhilsNet";
+    static string Root => Path.Combine(KSPUtil.ApplicationRootPath, "NetworksCheck");
+    StreamWriter log;
+    int pass, fail;
+    readonly List<string> errors = new List<string>();
+    readonly List<string> ours = new List<string>();
+
+    void Start()
+    {
+        if (!File.Exists(Path.Combine(Root, "run.flag"))) { Destroy(this); return; }
+        DontDestroyOnLoad(gameObject);
+        log = new StreamWriter(Path.Combine(Root, "results.log"), false) { AutoFlush = true };
+        Application.logMessageReceived += OnLog;
+        StartCoroutine(Guarded(Run()));
+    }
+
+    void OnLog(string cond, string stack, LogType type)
+    {
+        if (cond != null && cond.StartsWith("[PhilsNetworks]")) ours.Add(cond);
+        if (type != LogType.Exception && type != LogType.Error) return;
+        string first = string.IsNullOrEmpty(stack) ? "" : "  @ " + string.Join(" | ", stack.Split('\n').Take(3).Select(l => l.Trim()).ToArray());
+        errors.Add("[" + HighLogic.LoadedScene + "] " + type + ": " + cond + first);
+    }
+
+    void W(string s) => log.WriteLine("[" + DateTime.Now.ToString("HH:mm:ss") + "] " + s);
+    void Check(bool ok, string what) { if (ok) pass++; else fail++; W((ok ? "PASS " : "FAIL ") + what); }
+
+    IEnumerator Guarded(IEnumerator inner)
+    {
+        while (true)
+        {
+            object cur;
+            try { if (!inner.MoveNext()) break; cur = inner.Current; }
+            catch (Exception ex) { W("FATAL CHECK EXCEPTION: " + ex); fail++; break; }
+            yield return cur;
+        }
+        W("Phil's Networks lines in the log: " + string.Join(" / ", ours.Select(l => l.Length > 400 ? l.Substring(0, 400) + "..." : l).ToArray()));
+        W("Errors and exceptions logged during the check: " + errors.Count);
+        foreach (string e in errors.Take(60)) W("  " + e);
+        Check(!errors.Any(e => e.Contains("PhilsNetworks")), "no errors or exceptions from Phil's Networks during the check");
+        Check(errors.Count == 0, "no errors or exceptions at all during the check");
+        W($"[NETWORKS-CHECK-DONE] {pass} pass, {fail} fail");
+        yield return new WaitForSeconds(2f);
+        Application.Quit();
+    }
+
+    IEnumerator Arrive(GameScenes scene, float settle)
+    {
+        float t0 = Time.realtimeSinceStartup;
+        while (HighLogic.LoadedScene != scene && Time.realtimeSinceStartup - t0 < 120) yield return new WaitForSeconds(0.5f);
+        W($"Arrived in {HighLogic.LoadedScene} after {Time.realtimeSinceStartup - t0:0}s");
+        yield return new WaitForSeconds(settle);
+    }
+
+    IEnumerator Shot(string name)
+    {
+        foreach (AssemblyLoader.LoadedAssembly a in AssemblyLoader.loadedAssemblies)
+        {
+            Type pop = a.assembly.GetType("ClickThroughFix.OneTimePopup", false);
+            if (pop != null) foreach (UnityEngine.Object o in FindObjectsOfType(pop)) { Destroy(o); W("Closed ClickThroughBlocker's question"); }
+        }
+        foreach (PopupDialog p in FindObjectsOfType<PopupDialog>())
+        {
+            W("Closed a stock popup: " + p.name);
+            try { p.Dismiss(); } catch (Exception e) { W("  (couldn't: " + e.Message + ")"); }
+        }
+        yield return new WaitForSeconds(0.5f);
+        yield return new WaitForEndOfFrame();
+        ScreenCapture.CaptureScreenshot(Path.Combine(Root, name + ".png"));
+        yield return new WaitForSeconds(1f);
+        W($"Screenshot {name}.png (drawn: {Stats()})");
+    }
+
+    static string Stats() =>
+        $"inside {NetworkMap.ShownInside}/{NetworkMap.PairsInside}, between {NetworkMap.ShownBetween}/{NetworkMap.PairsBetween}, rings {NetworkMap.ShownRings}, " +
+        $"marks {NetworkMap.ShownMarks}, science {NetworkMap.ShownScience}, control {NetworkMap.ShownControl}, network alpha {NetworkMap.ShownNetworkAlpha:0.000}, " +
+        $"big networks {NetworkMap.BigNetworks}, labels [{string.Join(", ", NetworkMap.ShownLabels.ToArray())}], RemoteTech lines {RtLines()}, frames {NetworkMap.Frames}";
+
+    // RemoteTech's own line objects right now (NetworkRenderer.mLines).
+    static int RtLines()
+    {
+        object r = RemoteTech.RTCore.Instance?.Renderer;
+        if (r == null) return -1;
+        FieldInfo f = typeof(RemoteTech.NetworkRenderer).GetField("mLines", BindingFlags.NonPublic | BindingFlags.Instance);
+        return (f?.GetValue(r) as IList)?.Count ?? -1;
+    }
+
+    static void NoOp() { }
+
+    // ---- Ships ----
+
+    // A one-part ship saved as a flown ship would have it: a craft file with the part alone, loaded, then the part saved
+    // with its modules; antennas written as RemoteTech saves them after flying. Its Guid is chosen here, so dishes can
+    // be aimed at ships not spawned yet. dishTargets: one per dish, in order.
+    Vessel Spawn(string name, string partName, Orbit orbit, VesselType type, Guid id, params Guid[] dishTargets)
+    {
+        var craft = new ConfigNode();
+        craft.AddValue("ship", name);
+        craft.AddValue("version", "1.12.5");
+        craft.AddValue("description", "NetworksCheck test craft");
+        craft.AddValue("type", "VAB");
+        craft.AddValue("size", "1,1,1");
+        var root = new ConfigNode("PART");
+        root.AddValue("part", partName + "_4200000000");
+        root.AddValue("partName", "Part");
+        foreach (string k in new[] { "pos", "attPos", "attPos0" }) root.AddValue(k, "0,0,0");
+        foreach (string k in new[] { "rot", "attRot", "attRot0" }) root.AddValue(k, "0,0,0,1");
+        root.AddValue("mir", "1,1,1");
+        root.AddValue("symMethod", "Radial");
+        root.AddValue("autostrutMode", "Off");
+        root.AddValue("rigidAttachment", "False");
+        root.AddValue("istg", "0"); root.AddValue("resPri", "0"); root.AddValue("dstg", "0"); root.AddValue("sidx", "-1");
+        root.AddValue("sqor", "-1"); root.AddValue("sepI", "0"); root.AddValue("attm", "0");
+        root.AddValue("sameVesselCollision", "False");
+        root.AddValue("modCost", "0"); root.AddValue("modMass", "0"); root.AddValue("modSize", "0,0,0");
+        root.AddNode("EVENTS"); root.AddNode("ACTIONS"); root.AddNode("PARTDATA");
+        craft.AddNode(root);
+        string path = Path.Combine(Root, name.Replace(' ', '_') + ".craft");
+        craft.Save(path);
+
+        ConfigNode keep = ShipConstruction.ShipConfig;
+        ShipConstruct ship = ShipConstruction.LoadShip(path);
+        ShipConstruction.ShipConfig = keep;
+        if (ship == null || ship.parts.Count != 1) { W($"Couldn't build {name} from {path}"); return null; }
+        Part p0 = ship.parts[0];
+        p0.flightID = ShipConstruction.GetUniqueFlightID(HighLogic.CurrentGame.flightState);
+        p0.missionID = (uint)Guid.NewGuid().GetHashCode();
+        p0.launchID = HighLogic.CurrentGame.launchID++;
+        p0.flagURL = HighLogic.CurrentGame.flagURL;
+        p0.temperature = 1.0;
+        p0.UpdateOrgPosAndRot(p0);
+        var dummyProto = new ProtoVessel(new ConfigNode(), null);
+        Vessel dummy = new GameObject().AddComponent<Vessel>();
+        dummy.parts = ship.parts;
+        dummyProto.vesselRef = dummy;
+        p0.vessel = dummy;
+        var snap = new ProtoPartSnapshot(p0, dummyProto);
+        dummyProto.protoPartSnapshots.Add(snap);
+        snap.storePartRefs();
+        var part = new ConfigNode("PART");
+        snap.Save(part);
+        Destroy(p0.gameObject);
+        Destroy(dummy.gameObject);
+
+        ConfigNode[] modules = part.GetNodes("MODULE");
+        PartModuleList prefab = PartLoader.getPartInfoByName(partName).partPrefab.Modules;
+        int dish = 0;
+        var said = new List<string>();
+        for (int i = 0; i < modules.Length; i++)
+        {
+            string mod = modules[i].GetValue("name");
+            if (mod == "ModuleSPU") modules[i].SetValue("IsRTPowered", "True", true);
+            if (mod != "ModuleRTAntenna") continue;
+            var a = i < prefab.Count ? prefab[i] as RemoteTech.Modules.ModuleRTAntenna : null;
+            if (a == null) { W($"{name}: module {i} isn't the part's antenna {i}"); continue; }
+            modules[i].SetValue("IsRTActive", "True", true);
+            modules[i].SetValue("IsRTPowered", "True", true);
+            modules[i].SetValue("RTOmniRange", Math.Max(0f, a.Mode1OmniRange).ToString("R", CultureInfo.InvariantCulture), true);
+            modules[i].SetValue("RTDishRange", Math.Max(0f, a.Mode1DishRange).ToString("R", CultureInfo.InvariantCulture), true);
+            if (a.DishAngle > 0f)
+            {
+                modules[i].SetValue("RTDishCosAngle", Math.Cos(a.DishAngle / 2 * Math.PI / 180).ToString("R", CultureInfo.InvariantCulture), true);
+                if (dish < dishTargets.Length) modules[i].SetValue("RTAntennaTarget", dishTargets[dish].ToString(), true);
+                said.Add("dish > " + (dish < dishTargets.Length ? Label(dishTargets[dish]) : "none"));
+                dish++;
+            }
+            else said.Add($"omni {a.Mode1OmniRange / 1e6:0.#} Mm");
+        }
+        ConfigNode vn = ProtoVessel.CreateVesselNode(name, type, orbit, 0, new[] { part });
+        vn.SetValue("pid", id.ToString("N"), true);
+        ProtoVessel pv = HighLogic.CurrentGame.AddVessel(vn);
+        W($"Spawned {name} ({partName}, {type}, {pv?.vesselRef?.id}): " + string.Join("; ", said.ToArray()));
+        return pv?.vesselRef;
+    }
+
+    readonly Dictionary<Guid, string> labels = new Dictionary<Guid, string>();
+    string Label(Guid g) => labels.TryGetValue(g, out string s) ? s : g.ToString();
+
+    static Vessel Find(string name) => FlightGlobals.Vessels.FirstOrDefault(x => x.vesselName == name);
+    static double Wrap(double d) { while (d > 180) d -= 360; while (d < -180) d += 360; return d; }
+    static string SetOf(IEnumerable<string> l) => string.Join(",", l.OrderBy(x => x).ToArray());
+
+    // ---- The check ----
+
+    IEnumerator Run()
+    {
+        yield return new WaitForSeconds(3f);
+
+        // ---- Startup: patched; when it would stand aside ----
+        MethodInfo vis = AccessTools.Method(typeof(RemoteTech.NetworkRenderer), "CheckVisibility");
+        Patches info = Harmony.GetPatchInfo(vis);
+        W("Patches on RemoteTech's CheckVisibility: " + (info == null ? "none" : string.Join(", ", info.Owners.ToArray())));
+        Check(NetworksPatch.Patched && NetworksPatch.StoodAside == null && info != null && info.Owners.Count == 1 && info.Owners[0] == NetworksPatch.HarmonyId,
+            "Phil's Networks patched RemoteTech's map lines, and nothing else did");
+        Check(Routes.Bound, "DETweaks' routes found by name (the test stand-in for DETweaks 1.6's RoutesApi)");
+        Check(AccessTools.TypeByName("DETweaks.MapNetworks") != null && NetworksPatch.WhyStandAside(vis) == null,
+            "DETweaks' old map class there, its MapLines.cfg setting absent: Phil's Networks draws (as after the install, MapLines.cfg removed)");
+        UrlDir.UrlFile anyFile = GameDatabase.Instance.root.AllConfigFiles.First();
+        var mapLines = new ConfigNode("DE_MAP_LINES");
+        mapLines.AddValue("enabled", "True");
+        var mapLinesCfg = new UrlDir.UrlConfig(anyFile, mapLines);
+        anyFile.configs.Add(mapLinesCfg);
+        string why1 = NetworksPatch.WhyStandAside(vis);
+        anyFile.configs.Remove(mapLinesCfg);
+        W("With DE_MAP_LINES enabled = True (test only, for one call): " + (why1 ?? "no reason"));
+        Check(why1 != null && why1.Contains("DETweaks' own Networks map"), "DETweaks' own map switched on: Phil's Networks would stand aside");
+        var other = new Harmony("zz.NetworksCheck");
+        other.Patch(vis, postfix: new HarmonyMethod(typeof(NetworksCheck), nameof(NoOp)));
+        string why2 = NetworksPatch.WhyStandAside(vis);
+        other.Unpatch(vis, HarmonyPatchType.Postfix, "zz.NetworksCheck");
+        W("With another mod's patch on CheckVisibility (test only, for one call): " + (why2 ?? "no reason"));
+        Check(why2 != null && why2.Contains("zz.NetworksCheck"), "another mod patching RemoteTech's map lines: Phil's Networks would stand aside");
+        Check(NetworksPatch.WhyStandAside(vis) == null && Harmony.GetPatchInfo(vis).Owners.Count == 1, "both taken away again: nothing to stand aside for");
+        foreach (string p in new[] { "NetProbe", "NetRelay" })
+        {
+            AvailablePart ap = PartLoader.getPartInfoByName(p);
+            int ants = ap == null ? 0 : ap.partPrefab.Modules.Cast<PartModule>().Count(m => m.moduleName == "ModuleRTAntenna");
+            Check(ap != null && ants == (p == "NetRelay" ? 5 : 1), $"test part {p} has its test antennas ({ants})");
+        }
+
+        // ---- Sandbox save ----
+        GameParameters gp = GameParameters.GetDefaultParameters(Game.Modes.SANDBOX, GameParameters.Preset.Normal);
+        foreach (AssemblyLoader.LoadedAssembly a in AssemblyLoader.loadedAssemblies)
+        {
+            Type ctb = a.assembly.GetType("ClickThroughFix.CTB", false);
+            if (ctb == null) continue;
+            object node = typeof(GameParameters).GetMethod("CustomParams", new[] { typeof(Type) })?.Invoke(gp, new object[] { ctb });
+            FieldInfo f = ctb.GetField("showPopup", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+            if (node != null && f != null) { f.SetValue(node, false); W("ClickThroughBlocker's per-save question switched off"); }
+        }
+        Game g = GamePersistence.CreateNewGame(SaveName, Game.Modes.SANDBOX, gp, "Squad/Flags/default", GameScenes.SPACECENTER, EditorFacility.VAB);
+        HighLogic.CurrentGame = g;
+        HighLogic.SaveFolder = SaveName;
+        g.startScene = GameScenes.SPACECENTER;
+        g.Start();
+        W("Created sandbox save " + SaveName);
+        yield return Arrive(GameScenes.SPACECENTER, 6f);
+
+        var rts = RemoteTech.RTSettings.Instance;
+        rts.RangeModelType = RemoteTech.RangeModel.RangeModel.Root;
+        rts.MultipleAntennaMultiplier = 0.5;
+        rts.SignalRelayEnabled = false;
+        rts.MapFilter = RemoteTech.MapFilter.Omni | RemoteTech.MapFilter.Dish | RemoteTech.MapFilter.Path;
+        rts.Save();
+        var gs = RemoteTech.RTCore.Instance.Network.GroundStations;
+        Guid ksc = gs.Keys.First();
+        RemoteTech.ISatellite mc = gs.Values.First();
+        labels[ksc] = "KSC";
+        W($"RemoteTech: {rts.RangeModelType}, multiplier {rts.MultipleAntennaMultiplier}, relay rule {rts.SignalRelayEnabled}, map filter {rts.MapFilter}; {mc.Name} omni {mc.Antennas.Max(x => x.Omni) / 1e6:0.#} Mm");
+
+        // ---- Phil's network, roughly ----
+        CelestialBody kerbin = FlightGlobals.GetHomeBody();
+        CelestialBody mun = FlightGlobals.Bodies.First(b => b.bodyName == "Mun");
+        CelestialBody duna = FlightGlobals.Bodies.First(b => b.bodyName == "Duna");
+        double keo = Math.Pow(kerbin.gravParameter * Math.Pow(kerbin.rotationPeriod / (2 * Math.PI), 2), 1.0 / 3.0);
+        double kscLon = kerbin.GetLongitude(mc.Position);
+        double now = Planetarium.GetUniversalTime();
+        Orbit Keo(double lonFromKsc)
+        {
+            double mEp = 0;
+            for (int i = 0; i < 5; i++)
+            {
+                var o = new Orbit(0, 0, keo, 0, 0, mEp, now, kerbin);
+                mEp += Wrap(kscLon + lonFromKsc - kerbin.GetLongitude(o.getPositionAtUT(now))) * Math.PI / 180;
+            }
+            return new Orbit(0, 0, keo, 0, 0, mEp, now, kerbin);
+        }
+        string[] names = { "zz Signal I", "zz Signal II", "zz Signal III", "zz Signal IV", "zz Mun Signal I", "zz Mun Signal II", "zz Mun Signal III",
+            "zz Kerbin-Mun Link I", "zz Kerbin-Mun Link II", "zz Mun-Kerbin Link I", "zz Mun-Kerbin Link II", "zz Duna Relay", "zz Cosmographer", "zz Mun Probe" };
+        var id = new Dictionary<string, Guid>();
+        foreach (string n in names) { id[n] = Guid.NewGuid(); labels[id[n]] = n; }
+        Guid dunaGuid = RTApi.GetCelestialBodyGuid(duna);
+        labels[dunaGuid] = "Duna (planet)";
+
+        double[] sigLon = { -25, 65, 155, 245 };
+        Orbit[] sig = sigLon.Select(Keo).ToArray();
+        Vector3d toDuna = (duna.position - kerbin.position).normalized;
+        int facing = Enumerable.Range(0, 4).OrderByDescending(i => Vector3d.Dot((sig[i].getPositionAtUT(now) - kerbin.position).normalized, toDuna)).First();
+        string sDuna = names[facing];
+        W($"KSC at longitude {kscLon:0.#}; keostationary radius {keo / 1000:0} km; the Signal facing Duna: {sDuna}");
+        for (int i = 0; i < 4; i++)
+        {
+            var t = new List<Guid> { id[names[(i + 1) % 4]], id[names[(i + 3) % 4]] };
+            if (i == 0) t.Add(ksc);
+            if (i == facing) t.Add(dunaGuid);
+            Spawn(names[i], "NetRelay", sig[i], VesselType.Relay, id[names[i]], t.ToArray());
+        }
+        for (int i = 0; i < 3; i++)
+            Spawn(names[4 + i], "NetRelay", new Orbit(0, 0, mun.Radius + 500000, 0, 0, i * 2 * Math.PI / 3, now, mun), VesselType.Relay, id[names[4 + i]],
+                id[names[4 + (i + 1) % 3]], id[names[4 + (i + 2) % 3]]);
+        // Over the poles, so each sees the other planet clear of its own.
+        Spawn("zz Kerbin-Mun Link I", "NetRelay", new Orbit(90, 0, keo, 0, 0, Math.PI / 2, now, kerbin), VesselType.Relay, id["zz Kerbin-Mun Link I"],
+            id["zz Mun-Kerbin Link I"], id["zz Mun-Kerbin Link II"], id["zz Signal II"]);
+        Spawn("zz Kerbin-Mun Link II", "NetRelay", new Orbit(90, 0, keo, 0, 0, 3 * Math.PI / 2, now, kerbin), VesselType.Relay, id["zz Kerbin-Mun Link II"],
+            id["zz Mun-Kerbin Link I"], id["zz Mun-Kerbin Link II"], id["zz Signal IV"]);
+        Spawn("zz Mun-Kerbin Link I", "NetRelay", new Orbit(90, 0, mun.Radius + 1000000, 0, 0, Math.PI / 2, now, mun), VesselType.Relay, id["zz Mun-Kerbin Link I"],
+            id["zz Kerbin-Mun Link I"], id["zz Kerbin-Mun Link II"], id["zz Mun Signal I"]);
+        Spawn("zz Mun-Kerbin Link II", "NetRelay", new Orbit(90, 0, mun.Radius + 1000000, 0, 0, 3 * Math.PI / 2, now, mun), VesselType.Relay, id["zz Mun-Kerbin Link II"],
+            id["zz Kerbin-Mun Link I"], id["zz Kerbin-Mun Link II"], id["zz Mun Signal II"]);
+        Orbit dunaOrbit = Enumerable.Range(0, 36).Select(k => new Orbit(0, 0, duna.Radius + 1000000, 0, 0, k * Math.PI / 18, now, duna))
+            .OrderByDescending(o => Vector3d.Dot((o.getPositionAtUT(now) - duna.position).normalized, (kerbin.position - duna.position).normalized)).First();
+        Spawn("zz Duna Relay", "NetRelay", dunaOrbit, VesselType.Relay, id["zz Duna Relay"], id[sDuna]);
+        Spawn("zz Cosmographer", "NetProbe", new Orbit(90, 0, kerbin.Radius + 300000, 30, 0, 1.0, now, kerbin), VesselType.Probe, id["zz Cosmographer"]);
+        Spawn("zz Mun Probe", "NetProbe", new Orbit(90, 0, mun.Radius + 300000, 0, 0, 2.0, now, mun), VesselType.Probe, id["zz Mun Probe"]);
+        // Stock's "Welcome to the ..." boxes (a new save's first visits) marked as seen, so they don't cover the shots.
+        int flags = 0;
+        foreach (ScenarioModule m in ScenarioRunner.GetLoadedModules())
+            if (m is ScenarioNewGameIntro intro) { intro.kscComplete = intro.editorComplete = intro.tsComplete = true; flags++; }
+        foreach (ProtoScenarioModule p in HighLogic.CurrentGame.scenarios)
+            if (p.moduleName == "ScenarioNewGameIntro" && p.GetData() != null)
+                foreach (string k in new[] { "kscComplete", "editorComplete", "tsComplete" }) { p.GetData().SetValue(k, "True", true); flags++; }
+        W($"Test only: stock's welcome boxes marked as seen ({flags})");
+        GamePersistence.SaveGame("persistent", SaveName, SaveMode.OVERWRITE);
+
+        // ---- A save made with DETweaks' own Networks map: its DENetworks record, as Phil's save has it ----
+        uint Pid(string n) => HighLogic.CurrentGame.flightState.protoVessels.First(p => p.vesselName == n).persistentId;
+        string sfs = Path.Combine(KSPUtil.ApplicationRootPath, "saves", SaveName, "persistent.sfs");
+        ConfigNode file = ConfigNode.Load(sfs);
+        ConfigNode gameNode = file.GetNode("GAME");
+        foreach (ConfigNode s in gameNode.GetNodes("SCENARIO").Where(n => n.GetValue("name") == "PhilsNetworksScenario" || n.GetValue("name") == "DENetworks").ToArray())
+        {
+            gameNode.RemoveNode(s);
+            W("Test only: removed a " + s.GetValue("name") + " record from the new save");
+        }
+        ConfigNode de = gameNode.AddNode("SCENARIO");
+        de.AddValue("name", "DENetworks");
+        de.AddValue("scene", "7, 8");
+        de.AddValue("networksLook", "True");
+        de.AddValue("allLinks", "True");
+        ConfigNode oldKeo = de.AddNode("NETWORK");
+        oldKeo.AddValue("name", "Old KEO");
+        oldKeo.AddValue("colour", "3");
+        oldKeo.AddValue("orbitLines", "False");
+        oldKeo.AddValue("linksInside", "True");
+        foreach (string n in names.Take(4)) oldKeo.AddValue("ship", Pid(n));
+        ConfigNode oldMun = de.AddNode("NETWORK");
+        oldMun.AddValue("name", "Old Mun");
+        oldMun.AddValue("colour", "6");
+        oldMun.AddValue("orbitLines", "True");
+        oldMun.AddValue("linksInside", "True");
+        foreach (string n in names.Skip(4).Take(3)) oldMun.AddValue("ship", Pid(n));
+        file.Save(sfs);
+        W("Test only: wrote a DENetworks record into the save (Old KEO: green, no orbit lines, the 4 Signals; Old Mun: blue, the 3 Mun Signals; allLinks True)");
+
+        Game loaded = GamePersistence.LoadGame("persistent", SaveName, true, false);
+        Check(loaded != null && loaded.scenarios.Any(p => p.moduleName == "DENetworks"), "the save loads, its DENetworks record kept by KSP though no mod has that name");
+        if (loaded == null) yield break;
+        HighLogic.CurrentGame = loaded;
+        HighLogic.SaveFolder = SaveName;
+        loaded.startScene = GameScenes.TRACKSTATION;
+        loaded.Start();
+        yield return Arrive(GameScenes.TRACKSTATION, 10f);
+
+        // ---- Tracking Station: carried over ----
+        PhilsNetworksScenario sc = PhilsNetworksScenario.Instance;
+        Check(sc != null && NetworkMap.Instance != null, "Tracking Station: the networks (from the save) and the map drawer are there");
+        if (sc == null || NetworkMap.Instance == null) yield break;
+        string Describe(Network m) => $"\"{m.Name}\" ({NetworkMap.PaletteNames[m.Colour]}, orbits {m.Orbits}, links {m.Links}, {m.Ships.Count} ships)";
+        W($"Carried over {PhilsNetworksScenario.Imported}: " + string.Join("; ", sc.Networks.Select(Describe).ToArray()) + $"; look {sc.Look}, brightness {sc.Brightness}");
+        Check(PhilsNetworksScenario.Imported == 2 && sc.Networks.Count == 2 && sc.Networks[0].Name == "Old KEO" && sc.Networks[0].Colour == 3 && !sc.Networks[0].Orbits
+            && sc.Networks[0].Ships.Count == 4 && sc.Networks[0].Ships.Contains(Pid("zz Signal III")) && sc.Networks[1].Name == "Old Mun" && sc.Networks[1].Colour == 6
+            && sc.Networks[1].Orbits && sc.Networks[1].Ships.Count == 3, "DETweaks' networks carried over: names, colours, orbit lines and ships");
+        Check(sc.Look && sc.Brightness == 100, "the map switch carried over, brightness starts at 100 %");
+        ConfigNode deNow = HighLogic.CurrentGame.scenarios.FirstOrDefault(p => p.moduleName == "DENetworks")?.GetData();
+        Check(deNow != null && deNow.GetValue("allLinks") == "True" && deNow.GetNodes("NETWORK").Length == 2 && deNow.GetNodes("NETWORK")[0].GetValue("name") == "Old KEO"
+            && deNow.GetNodes("NETWORK")[0].GetValues("ship").Length == 4 && deNow.GetNodes("NETWORK")[1].GetValues("ship").Length == 3,
+            "DETweaks' DENetworks record left as it was");
+
+        RemoteTechNet.ReadAt = -1f;
+        RemoteTechNet.Refresh();
+        int ships = RemoteTechNet.Nodes.Values.Count(n => n.Vessel != null), rtLinks = RemoteTechNet.Links.Count;
+        W($"RemoteTech network: {ships} ships, {RemoteTechNet.Nodes.Count - ships} ground stations, {rtLinks} links; speeds from DETweaks' routes: {RemoteTechNet.HadSpeeds}, stand-in calls {DETweaks.RoutesApi.SpeedCalls}");
+        foreach (RemoteTechNet.Link k in RemoteTechNet.Links.OrderBy(k => k.A.Name).ThenBy(k => k.B.Name))
+            W($"  link {k.A.Name} - {k.B.Name}: {(k.Dish ? "dish" : "omni")}, {k.Distance / 1000:0} km, {(k.Speed >= 0 ? (k.Speed.ToString("0.##") + " kB/s") : "speed unknown")}, weight {k.Weight:0.##}");
+        Check(ships == names.Length && rtLinks >= 15, $"all {names.Length} test ships in RemoteTech's network, with links ({rtLinks})");
+        Check(RemoteTechNet.HadSpeeds && RemoteTechNet.Links.All(k => k.Speed >= 0 && Math.Abs(k.Weight - RemoteTechNet.Shade(k.Speed)) < 1e-9) && DETweaks.RoutesApi.SpeedCalls > 0,
+            "with DETweaks' routes: every link has its speed, and its weight is that speed on the map's scale");
+
+        PlanetariumCamera cam = PlanetariumCamera.fetch;
+        void View(MapObject target, float distance, float pitchDeg, float hdgDeg)
+        {
+            cam.SetTarget(target);
+            cam.SetDistance(Mathf.Clamp(distance, cam.minDistance, cam.maxDistance));
+            cam.camPitch = pitchDeg * Mathf.Deg2Rad;
+            cam.camHdg = hdgDeg * Mathf.Deg2Rad;
+        }
+        View(kerbin.MapObject, 6200f, 28f, 30f);
+        yield return new WaitForSeconds(2.5f);
+        W("Carried-over networks: " + Stats());
+        Check(NetworksPatch.Drawing && RtLines() == 0 && NetworkMap.ShownInside > 0 && NetworkMap.ShownLabels.Contains("Old KEO"),
+            "the carried-over networks are drawn, RemoteTech's own lines hidden");
+        yield return Shot("1-carried-over");
+
+        // ---- The window, from its toolbar button ----
+        var button = NetworkMap.Instance.Button;
+        NetworksWindow w = NetworkMap.Instance.Window;
+        Check(button != null, "the Phil's Networks button is on the toolbar in the Tracking Station");
+        button?.SetTrue(true);
+        yield return new WaitForSeconds(1.5f);
+        Check(w.IsOpen && NetworkMap.WindowWanted, "clicking it opens the window");
+        W("Window rows: " + string.Join(" | ", w.ShownRows().ToArray()));
+        Check(w.ShownRows().Contains("network Old KEO (Green, 4 ships)") && w.ShownRows().Contains("network Old Mun (Blue, 3 ships)"), "the window lists the carried-over networks");
+        int b0 = NetworksWindow.Builds, f0 = Time.frameCount;
+        Vector2 pos0 = w.Root.anchoredPosition, size0 = w.Root.sizeDelta;
+        yield return new WaitForSeconds(3f);
+        int rebuilt = NetworksWindow.Builds - b0, frames = Time.frameCount - f0;
+        W($"Window over {frames} frames: rebuilt {rebuilt} times; at {pos0} size {size0}, then at {w.Root.anchoredPosition} size {w.Root.sizeDelta}");
+        Check(rebuilt == 0 && frames > 30 && w.Root.anchoredPosition == pos0 && w.Root.sizeDelta == size0,
+            "the window stays still while nothing changes: not rebuilt, not moved, not resized (the flicker's cause gone)");
+        yield return Shot("2-window");
+
+        // ---- Brightness ----
+        float a100 = NetworkMap.ShownNetworkAlpha;
+        int n100 = NetworkMap.ShownInside + NetworkMap.ShownBetween + NetworkMap.ShownRings + NetworkMap.ShownMarks, l100 = NetworkMap.ShownLabels.Count;
+        w.SlideBrightness(30);
+        yield return new WaitForSeconds(1f);
+        float a30 = NetworkMap.ShownNetworkAlpha;
+        int n30 = NetworkMap.ShownInside + NetworkMap.ShownBetween + NetworkMap.ShownRings + NetworkMap.ShownMarks;
+        W($"Brightness 100 %: {n100} network lines, rings and marks, alpha {a100:0.000}; 30 %: {n30}, alpha {a30:0.000} (x{a30 / Math.Max(a100, 1e-6f):0.000})");
+        Check(sc.Brightness == 30 && n30 == n100 && n100 > 0 && a30 / a100 > 0.28f && a30 / a100 < 0.32f,
+            "LINES 30 %: the same network lines, rings and marks, at 0.3 times the alpha");
+        Check(NetworkMap.ShownLabels.Count == l100, "names stay (always full brightness)");
+        yield return Shot("3-brightness-30");
+        w.SlideBrightness(150);
+        yield return new WaitForSeconds(1f);
+        float a150 = NetworkMap.ShownNetworkAlpha;
+        W($"Brightness 150 %: alpha {a150:0.000} (x{a150 / Math.Max(a100, 1e-6f):0.000})");
+        Check(sc.Brightness == 150 && a150 > a100 * 1.2f && a150 <= a100 * 1.5f + 0.01f, "LINES 150 %: brighter, each line at most fully solid");
+        yield return Shot("3b-brightness-150");
+        w.SlideBrightness(100);
+        yield return new WaitForSeconds(0.5f);
+        Check(sc.Brightness == 100, "back to 100 %");
+
+        // ---- The map switch ----
+        Check(w.Click("RemoteTechLines"), "MAP: RemoteTech's lines clicked");
+        yield return new WaitForSeconds(1.5f);
+        int rtOff = RtLines();
+        Check(!sc.Look && !NetworksPatch.Drawing && rtOff > 0, $"RemoteTech's own lines are back ({rtOff})");
+        yield return Shot("4-remotetech-lines");
+        Check(w.Click("YourNetworks"), "MAP: Your networks clicked");
+        yield return new WaitForSeconds(1.5f);
+        Check(sc.Look && NetworksPatch.Drawing && RtLines() == 0, "your networks again, RemoteTech's lines hidden again");
+
+        // ---- Delete, with its confirm ----
+        w.Click("Network0");
+        yield return new WaitForSeconds(0.4f);
+        Check(w.ShownRows().Contains("network Old KEO (Green, 4 ships) open") && w.ShownRows().Any(r => r.Contains("[x] zz Signal I")), "a row opens its network: its ships ticked");
+        yield return Shot("5-network-open");
+        w.Click("Delete");
+        yield return new WaitForSeconds(0.4f);
+        w.Click("DeleteNo");
+        yield return new WaitForSeconds(0.4f);
+        Check(sc.Networks.Count == 2, "Delete, then Keep: nothing deleted");
+        w.Click("Delete");
+        yield return new WaitForSeconds(0.4f);
+        yield return Shot("5b-delete-confirm");
+        w.Click("DeleteYes");
+        yield return new WaitForSeconds(0.4f);
+        Check(sc.Networks.Count == 1 && sc.Networks[0].Name == "Old Mun", "Delete, then Delete: the network is gone");
+        w.Click("Network0");
+        yield return new WaitForSeconds(0.4f);
+        w.Click("Delete");
+        yield return new WaitForSeconds(0.4f);
+        w.Click("DeleteYes");
+        yield return new WaitForSeconds(2f);
+        Check(sc.Networks.Count == 0 && NetworksPatch.Drawing && RtLines() == 0 && NetworkMap.ShownInside == 0 && NetworkMap.ShownBetween == 0 && NetworkMap.ShownRings == 0,
+            "no networks: a quiet map, RemoteTech's lines still hidden");
+        yield return Shot("6-no-networks");
+
+        // ---- Suggestions, and networks made from them in the window ----
+        List<Suggestion> sug = Suggestions.Find();
+        foreach (Suggestion s in sug) W($"Suggestion: {s.Why}: {string.Join(", ", s.Ships.Select(n => n.Name).ToArray())} -> \"{s.Name}\"");
+        var dishGroups = sug.Where(s => s.Why.StartsWith("Dishes")).Select(s => SetOf(s.Ships.Select(n => n.Name))).ToList();
+        string keoSet = SetOf(names.Take(4)), munSet = SetOf(names.Skip(4).Take(3)), linkSet = SetOf(names.Skip(7).Take(4));
+        Check(dishGroups.Count == 3 && dishGroups.Contains(keoSet) && dishGroups.Contains(munSet) && dishGroups.Contains(linkSet),
+            "dishes aimed at each other suggest exactly the three groups (Signals, Mun Signals, the four links), as on Phil's network");
+        Check(sug.Any(s => s.Why.StartsWith("Share one orbit (Kerbin, keostationary height, polar)") && s.Ships.Count == 2)
+            && sug.Any(s => s.Why.StartsWith("Share one orbit (Mun") && s.Ships.Count == 2) && sug.Count == 5,
+            $"shared orbits suggest the link pairs; groups already suggested aren't repeated ({sug.Count} suggestions)");
+        Check(w.ShownRows().Count(r => r.StartsWith("suggestion ")) == 5, "with no networks, the window shows the suggestions unfolded");
+        int iKeo = sug.FindIndex(s => SetOf(s.Ships.Select(n => n.Name)) == keoSet), iMun = sug.FindIndex(s => SetOf(s.Ships.Select(n => n.Name)) == munSet),
+            iLink = sug.FindIndex(s => SetOf(s.Ships.Select(n => n.Name)) == linkSet);
+        Check(w.Click("Make" + iKeo), "Make network clicked (the Signals)");
+        yield return new WaitForSeconds(0.4f);
+        Check(!w.ShownRows().Any(r => r.StartsWith("suggestion ")), "with a network, the suggestions fold away");
+        w.Click("Suggestions");
+        yield return new WaitForSeconds(0.4f);
+        Check(w.ShownRows().Any(r => r.StartsWith("suggestion ") && r.Contains("(already zz Signal)")), "unfolded: the one already made says so");
+        w.Click("Make" + iMun);
+        yield return new WaitForSeconds(0.4f);
+        w.Click("Make" + iLink);
+        yield return new WaitForSeconds(0.4f);
+        W("Made: " + string.Join("; ", sc.Networks.Select(Describe).ToArray()));
+        Check(sc.Networks.Count == 3 && sc.Networks[0].Name == "zz Signal" && sc.Networks[1].Name == "zz Mun Signal" && sc.Networks[0].Colour == 0 && sc.Networks[1].Colour == 1
+            && sc.Networks[2].Colour == 2 && sc.Networks[0].Ships.Count == 4 && sc.Networks[1].Ships.Count == 3 && sc.Networks[2].Ships.Count == 4,
+            "each suggestion makes a network: the shared words as its name, the next free colour (gold, silver, violet), its ships");
+        string[] newNames = { "KEO", "Mun Signal", "Link Daddies" };
+        for (int i = 0; i < 3; i++)
+        {
+            w.Click("Network" + i);
+            yield return new WaitForSeconds(0.4f);
+            w.TypeName(newNames[i]);
+            yield return new WaitForSeconds(0.2f);
+        }
+        Check(sc.Networks.Select(m => m.Name).SequenceEqual(newNames), "renamed in the name field: " + string.Join(", ", sc.Networks.Select(m => m.Name).ToArray()));
+        uint dunaPid = Pid("zz Duna Relay");
+        w.Click("NewNetwork");
+        yield return new WaitForSeconds(0.4f);
+        w.TypeName("Duna Relay");
+        yield return new WaitForSeconds(0.2f);
+        w.Click("Ship" + dunaPid);
+        yield return new WaitForSeconds(0.4f);
+        Network nDuna = sc.Networks.Count == 4 ? sc.Networks[3] : null;
+        Check(nDuna != null && nDuna.Name == "Duna Relay" && nDuna.Colour == 3 && nDuna.Ships.Count == 1 && nDuna.Ships[0] == dunaPid,
+            "+ New network, named, its ship ticked: \"Duna Relay\", the next free colour (green), zz Duna Relay in it");
+        w.Click("ColourRose");
+        yield return new WaitForSeconds(0.4f);
+        w.Click("OrbitLines");
+        yield return new WaitForSeconds(0.4f);
+        Check(nDuna != null && nDuna.Colour == 4 && !nDuna.Orbits, "a colour swatch and the Orbit lines box change it (rose, no orbit lines)");
+        w.Click("OrbitLines");
+        yield return new WaitForSeconds(0.4f);
+        Check(nDuna != null && nDuna.Orbits, "and the box back on");
+        yield return Shot("7-window-made-networks");
+        w.Click("Close");
+        yield return new WaitForSeconds(0.5f);
+        Check(!w.IsOpen && !NetworkMap.WindowWanted, "the window's close button closes it (and the toolbar button)");
+
+        // Expected from RemoteTech's own links, worked out here.
+        var groupOf = new Dictionary<Guid, int>();
+        foreach (RemoteTech.ISatellite s in RemoteTech.RTCore.Instance.Network)
+        {
+            if (gs.ContainsKey(s.Guid)) { groupOf[s.Guid] = -2; continue; }
+            Vessel v = s.parentVessel;
+            groupOf[s.Guid] = v == null ? -1 : sc.Networks.FindIndex(m => m.Ships.Contains(v.persistentId));
+        }
+        var expInside = new HashSet<string>();
+        var expPairs = new HashSet<string>();
+        foreach (var kv in RemoteTech.RTCore.Instance.Network.Graph)
+            foreach (var l in kv.Value)
+            {
+                if (!groupOf.TryGetValue(kv.Key, out int ga) || !groupOf.TryGetValue(l.Target.Guid, out int gb) || ga == -1 || gb == -1) continue;
+                string pair = kv.Key.CompareTo(l.Target.Guid) < 0 ? kv.Key + "|" + l.Target.Guid : l.Target.Guid + "|" + kv.Key;
+                if (ga == gb) { if (ga >= 0) expInside.Add(pair); }
+                else expPairs.Add(Math.Min(ga, gb) + "|" + Math.Max(ga, gb));
+            }
+        W($"Expected from RemoteTech's links: {expInside.Count} links inside networks, {expPairs.Count} pairs of networks linked ({string.Join(", ", expPairs.ToArray())})");
+
+        View(kerbin.MapObject, 6200f, 28f, 30f);
+        yield return new WaitForSeconds(2.5f);
+        W("Kerbin and Mun: " + Stats());
+        Check(NetworksPatch.Drawing && RtLines() == 0, "with networks: RemoteTech's own lines stay hidden");
+        Check(NetworkMap.PairsInside == expInside.Count && NetworkMap.ShownInside > 0,
+            $"each network's own links are drawn: {NetworkMap.PairsInside} (expected {expInside.Count}), {NetworkMap.ShownInside} on screen");
+        Check(NetworkMap.PairsBetween == expPairs.Count && NetworkMap.ShownBetween > 0,
+            $"one line per pair of linked networks: {NetworkMap.PairsBetween} (expected {expPairs.Count}), {NetworkMap.ShownBetween} on screen");
+        Check(NetworkMap.ShownRings >= 3 && NetworkMap.ShownMarks >= 8, $"orbit rings ({NetworkMap.ShownRings}) and member rings ({NetworkMap.ShownMarks}) drawn");
+        Check(NetworkMap.ShownLabels.Contains("KEO") && NetworkMap.ShownLabels.Contains("Link Daddies"), "network names shown: " + string.Join(", ", NetworkMap.ShownLabels.ToArray()));
+        yield return Shot("8-networks-kerbin-and-mun");
+        View(kerbin.MapObject, 1900f, 22f, 60f);
+        yield return new WaitForSeconds(2f);
+        yield return Shot("9-networks-kerbin");
+        View(mun.MapObject, 520f, 30f, 200f);
+        yield return new WaitForSeconds(2f);
+        Check(NetworkMap.ShownLabels.Contains("Mun Signal"), "Mun view: Mun Signal named");
+        yield return Shot("10-networks-mun");
+
+        // ---- A ship in focus: its two routes, with and without DETweaks' routes ----
+        Vessel munProbe = Find("zz Mun Probe");
+        View(munProbe.mapObject, 6200f, 28f, 30f);
+        yield return new WaitForSeconds(2.5f);
+        Guid[] path = RTApi.GetControlPath(munProbe.id);
+        W("zz Mun Probe: control route " + (path == null ? "none" : string.Join(" > ", path.Select(Label).ToArray())) + " (the stand-in's science route is the same); " + Stats());
+        Check(path != null && NetworkMap.ShownScience >= 1 && NetworkMap.ShownScience <= path.Length && NetworkMap.ShownControl >= 1 && NetworkMap.ShownControl <= path.Length,
+            $"with DETweaks' routes: the focused ship's science route ({NetworkMap.ShownScience} of {path?.Length} hops) and control route ({NetworkMap.ShownControl}) are drawn");
+        yield return Shot("11-focused-ship-routes");
+        Routes.UseDETweaks = false;
+        RemoteTechNet.ReadAt = -1f;
+        yield return new WaitForSeconds(1.5f);
+        W("Without DETweaks' routes: " + Stats());
+        Check(NetworkMap.ShownScience == 0 && NetworkMap.ShownControl >= 1 && !RemoteTechNet.HadSpeeds && RemoteTechNet.Links.All(k => k.Speed < 0),
+            "without DETweaks: no science route, the control route still drawn, links weighted by range to spare");
+        Check(NetworkMap.ShownInside > 0 || NetworkMap.ShownBetween > 0, "and the networks still drawn");
+        yield return Shot("11b-without-detweaks");
+        Routes.UseDETweaks = true;
+        RemoteTechNet.ReadAt = -1f;
+
+        // ---- Zoomed out to the solar system ----
+        CelestialBody sun = Planetarium.fetch.Sun;
+        View(sun.MapObject, 2.2e7f, 35f, 0f);
+        yield return new WaitForSeconds(2.5f);
+        W($"Solar system view (camera distance {cam.Distance:0}, max {cam.maxDistance:0}): " + Stats());
+        Check(NetworkMap.BigNetworks == 0 && NetworkMap.ShownRings == 0 && NetworkMap.ShownLabels.Count == 0,
+            "zoomed out to the solar system: every network is too small on screen, so no rings, names or inside lines");
+        Check(NetworkMap.ShownBetween >= 1, "the long Kerbin-Duna line stays");
+        yield return Shot("12-solar-system");
+
+        // ---- An error while drawing ----
+        View(kerbin.MapObject, 6200f, 28f, 30f);
+        yield return new WaitForSeconds(1.5f);
+        FieldInfo handle = typeof(RemoteTechNet).GetField("satPosition", BindingFlags.NonPublic | BindingFlags.Static);
+        int e0 = NetworksPatch.Errors;
+        Check(handle != null && e0 == 0, $"no map errors before the error test ({e0})");
+        object saved = handle?.GetValue(null);
+        handle?.SetValue(null, null);
+        RemoteTechNet.ReadAt = -1f;
+        W("Test only: Phil's Networks' handle on RemoteTech's ship positions taken away");
+        yield return new WaitForSeconds(1f);
+        int during = RtLines();
+        Check(NetworksPatch.Errors >= e0 + 1 && !NetworksPatch.Drawing && during > 0, $"an error: RemoteTech's own lines back at once ({during}), errors counted ({NetworksPatch.Errors - e0})");
+        handle?.SetValue(null, saved);
+        W("Handle put back");
+        yield return new WaitForSeconds(3f);
+        Check(NetworksPatch.Drawing && RtLines() == 0 && NetworkMap.ShownInside > 0 && !NetworksPatch.GaveUp, "two seconds later the networks are back");
+        Check(ours.Count(l => l.Contains("An error in")) == 1, "the error is logged once, with its stack");
+
+        // ---- Saved and loaded: brightness and window spot kept, a renamed ship stays in, a destroyed one drops out ----
+        button?.SetTrue(true);
+        yield return new WaitForSeconds(1f);
+        w.SlideBrightness(70);
+        yield return new WaitForSeconds(0.5f);
+        button?.SetFalse(true);
+        Vessel s2 = Find("zz Signal II");
+        uint s2Id = s2.persistentId;
+        s2.vesselName = "zz Signal Two";
+        if (s2.protoVessel != null) s2.protoVessel.vesselName = "zz Signal Two";
+        W("Brightness set to 70 %; renamed zz Signal II to zz Signal Two");
+        GamePersistence.SaveGame("persistent", SaveName, SaveMode.OVERWRITE);
+        W("Saved, then left the Tracking Station (as its leave button does)");
+        HighLogic.LoadScene(GameScenes.SPACECENTER);
+        yield return Arrive(GameScenes.SPACECENTER, 4f);
+        GamePersistence.SaveGame("persistent", SaveName, SaveMode.OVERWRITE);
+        file = ConfigNode.Load(sfs);
+        ConfigNode[] scens = file?.GetNode("GAME")?.GetNodes("SCENARIO") ?? new ConfigNode[0];
+        ConfigNode scen = scens.FirstOrDefault(n => n.GetValue("name") == "PhilsNetworksScenario");
+        ConfigNode deSaved = scens.FirstOrDefault(n => n.GetValue("name") == "DENetworks");
+        string DescribeNode(ConfigNode n) => n.GetValue("name") + " (colour " + n.GetValue("colour") + ", " + n.GetValues("ship").Length + " ships)";
+        W("In the save file: " + (scen == null ? "no PhilsNetworksScenario record" : $"version {scen.GetValue("version")}, look {scen.GetValue("networksLook")}, brightness {scen.GetValue("brightness")}, window {scen.GetValue("windowX")},{scen.GetValue("windowY")}; " +
+            string.Join("; ", scen.GetNodes("NETWORK").Select(DescribeNode).ToArray())));
+        Check(scen != null && scen.GetValue("version") == "1" && scen.GetValue("brightness") == "70" && scen.HasValue("windowX") && !scen.HasValue("allLinks")
+            && scen.GetNodes("NETWORK").Length == 4 && scen.GetNodes("NETWORK")[0].GetValue("name") == "KEO" && scen.GetNodes("NETWORK")[0].GetValues("ship").Contains(s2Id.ToString()),
+            "saved in the save file: version, brightness 70, the window's spot, no All links, four networks, KEO with the renamed ship's persistent id");
+        Check(deSaved != null && deSaved.GetNodes("NETWORK").Length == 2 && deSaved.GetNodes("NETWORK")[0].GetValue("name") == "Old KEO" && deSaved.GetValue("allLinks") == "True",
+            "DETweaks' old DENetworks record still in the save, unchanged");
+        HighLogic.LoadScene(GameScenes.TRACKSTATION);
+        yield return Arrive(GameScenes.TRACKSTATION, 6f);
+        sc = PhilsNetworksScenario.Instance;
+        Check(sc != null && PhilsNetworksScenario.Imported == -1 && sc.Networks.Count == 4 && sc.Networks[0].Name == "KEO" && sc.Networks[0].Ships.Count == 4
+            && sc.Networks[0].Ships.Contains(s2Id) && sc.Networks[2].Name == "Link Daddies" && sc.Networks[3].Colour == 4 && sc.Brightness == 70,
+            "loaded back: names, colours, ships and brightness kept, the renamed ship still in KEO, nothing carried over again");
+        Vessel m3 = Find("zz Mun Signal III");
+        uint m3Id = m3.persistentId;
+        HighLogic.CurrentGame.flightState.protoVessels.Remove(m3.protoVessel);
+        m3.Die();
+        yield return new WaitForSeconds(2f);
+        GamePersistence.SaveGame("persistent", SaveName, SaveMode.OVERWRITE);
+        sc = PhilsNetworksScenario.Instance;
+        Check(sc != null && sc.Networks.Count > 1 && sc.Networks[1].Ships.Count == 2 && !sc.Networks[1].Ships.Contains(m3Id), "zz Mun Signal III destroyed: it drops out of Mun Signal when the game saves");
+        cam = PlanetariumCamera.fetch;
+        View(kerbin.MapObject, 6200f, 28f, 30f);
+        yield return new WaitForSeconds(2f);
+        W("After the reload: " + Stats());
+        Check(NetworksPatch.Drawing && RtLines() == 0 && NetworkMap.ShownInside > 0, "after the reload the networks are drawn");
+        yield return Shot("13-after-reload-70");
+
+        // ---- Flight, map view ----
+        int idx = HighLogic.CurrentGame.flightState.protoVessels.FindIndex(p => p.vesselName == "zz Cosmographer");
+        FlightDriver.StartAndFocusVessel("persistent", idx);
+        yield return Arrive(GameScenes.FLIGHT, 6f);
+        float t0 = Time.realtimeSinceStartup;
+        while ((FlightGlobals.ActiveVessel == null || FlightGlobals.ActiveVessel.packed) && Time.realtimeSinceStartup - t0 < 30) yield return new WaitForSeconds(0.5f);
+        yield return new WaitForSeconds(4f);
+        Check(!MapView.MapIsEnabled && !NetworksPatch.Drawing, "flight, outside map view: nothing drawn");
+        MapView.EnterMapView();
+        yield return new WaitForSeconds(3f);
+        cam = PlanetariumCamera.fetch;
+        cam.SetDistance(Mathf.Clamp(5200f, cam.minDistance, cam.maxDistance));
+        cam.camPitch = 30f * Mathf.Deg2Rad;
+        yield return new WaitForSeconds(2.5f);
+        Vessel cosmo = FlightGlobals.ActiveVessel;
+        sc = PhilsNetworksScenario.Instance;
+        Guid[] cp = RTApi.GetControlPath(cosmo.id);
+        W($"Flight map view, {cosmo.vesselName}: control route " + (cp == null ? "none" : string.Join(" > ", cp.Select(Label).ToArray())) + "; " + Stats());
+        Check(sc != null && sc.Networks.Count == 4 && NetworksPatch.Drawing && RtLines() == 0 && NetworkMap.ShownInside > 0,
+            "flight map view: the save's networks drawn, RemoteTech's lines hidden");
+        Check(cp != null && NetworkMap.ShownScience >= 1 && NetworkMap.ShownControl >= 1, "flight map view: the active ship's two routes drawn");
+        Check(NetworkMap.Instance?.Button != null, "the Phil's Networks button is on the toolbar in flight map view");
+        yield return Shot("14-flight-map-view");
+        NetworkMap.Instance?.Button?.SetTrue(true);
+        yield return new WaitForSeconds(1.5f);
+        w = NetworkMap.Instance?.Window;
+        Check(w != null && w.IsOpen, "the window opens in flight map view");
+        yield return Shot("15-flight-map-window");
+        MapView.ExitMapView();
+        yield return new WaitForSeconds(2f);
+        Check(!NetworksPatch.Drawing && w != null && !w.IsOpen && NetworkMap.WindowWanted, "map view closed: nothing drawn, the window put away");
+        MapView.EnterMapView();
+        yield return new WaitForSeconds(2f);
+        Check(w != null && w.IsOpen, "map view again: the window comes back");
+        NetworkMap.Instance?.Button?.SetFalse(true);
+        yield return new WaitForSeconds(0.5f);
+        MapView.ExitMapView();
+        yield return new WaitForSeconds(1f);
+    }
+}
+
+namespace DETweaks
+{
+    // Test only: stands in for DETweaks 1.6's RoutesApi (DETweaks isn't on the test install), with the same methods,
+    // so the check can prove Phil's Networks' side of it. Speeds from distance (1,000 km: 10 MB/s, falling with the
+    // distance); the science route is RemoteTech's control route.
+    public static class RoutesApi
+    {
+        public static int SpeedCalls;
+
+        public static bool Available() => true;
+
+        public static bool LinkSpeed(Guid from, Guid to, out double rate)
+        {
+            SpeedCalls++;
+            rate = 0.0;
+            var net = RemoteTech.RTCore.Instance?.Network;
+            if (net == null) return false;
+            RemoteTech.ISatellite a = net[from], b = net[to];
+            if (a == null || b == null) return false;
+            double d = Math.Max(1.0, (a.Position - b.Position).magnitude);
+            rate = Math.Min(10.0, 1e7 / d);
+            return true;
+        }
+
+        public static Guid[] SciencePath(Guid ship) => RemoteTech.API.API.GetControlPath(ship);
+    }
+
+    // Test only: DETweaks 1.5's map class, by name only, so the stand-aside rule can be checked.
+    public class MapNetworks { }
+}
