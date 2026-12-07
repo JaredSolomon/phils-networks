@@ -76,7 +76,12 @@ public class NetworksCheck : MonoBehaviour
         W("Errors and exceptions logged during the check: " + errors.Count);
         foreach (string e in errors.Take(60)) W("  " + e);
         Check(!errors.Any(e => e.Contains("PhilsNetworks")), "no errors or exceptions from Phil's Networks during the check");
-        Check(errors.Count == 0, "no errors or exceptions at all during the check");
+        // KSP's own two lines each time a scene loads a save record whose mod is gone (Phil's save logs the same for
+        // ResearchBodies): expected for the old DENetworks record once DETweaks 1.6 is in.
+        bool Orphan(string e) => e.Contains("Error: Cannot find a Module of typename 'DENetworks'") || e.Contains("Error: ScenarioModule is null.");
+        int orphan = errors.Count(Orphan);
+        Check(errors.Count(e => !Orphan(e)) == 0,
+            $"no errors or exceptions during the check, apart from KSP's own {orphan} lines for the old DENetworks record (its mod gone)");
         W($"[NETWORKS-CHECK-DONE] {pass} pass, {fail} fail");
         yield return new WaitForSeconds(2f);
         Application.Quit();
@@ -382,10 +387,18 @@ public class NetworksCheck : MonoBehaviour
         file.Save(sfs);
         W("Test only: wrote a DENetworks record into the save (Old KEO: green, no orbit lines, the 4 Signals; Old Mun: blue, the 3 Mun Signals; allLinks True)");
 
-        Game loaded = GamePersistence.LoadGame("persistent", SaveName, true, false);
-        Check(loaded != null && loaded.scenarios.Any(p => p.moduleName == "DENetworks"), "the save loads, its DENetworks record kept by KSP though no mod has that name");
+        // Loaded the way the main menu's Load button does it (MainMenu.OnLoadDialogPipelineFinished): the game from the
+        // file, then the records of mods that aren't in it yet added (UpdateScenarioModules), saved, then started.
+        // From the edited file itself, not GamePersistence.LoadGame (KSPCommunityFixes may answer that from memory).
+        Game loaded = GamePersistence.LoadGameCfg(file, SaveName, true, false);
+        Check(loaded != null && loaded.scenarios.Any(p => p.moduleName == "DENetworks") && !loaded.scenarios.Any(p => p.moduleName == "PhilsNetworksScenario"),
+            "the save loads, its DENetworks record kept by KSP though no mod has that name, no Phil's Networks record yet");
         if (loaded == null) yield break;
         HighLogic.CurrentGame = loaded;
+        GamePersistence.UpdateScenarioModules(loaded);
+        Check(loaded.scenarios.Any(p => p.moduleName == "PhilsNetworksScenario"), "the main menu's load step adds Phil's Networks' record, as for any newly installed mod");
+        GamePersistence.SaveGame(loaded, "persistent", SaveName, SaveMode.OVERWRITE);
+        GameEvents.onGameStatePostLoad.Fire(file);
         HighLogic.SaveFolder = SaveName;
         loaded.startScene = GameScenes.TRACKSTATION;
         loaded.Start();
