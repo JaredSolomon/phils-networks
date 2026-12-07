@@ -615,6 +615,20 @@ public class NetworksCheck : MonoBehaviour
         Check(sci != null && path != null && NetworkMap.ShownScience >= 1 && NetworkMap.ShownScience <= sci.Length && NetworkMap.ShownControl >= 1 && NetworkMap.ShownControl <= path.Length,
             $"with DETweaks' routes: the focused ship's science route ({NetworkMap.ShownScience} of {sci?.Length} hops) and control route ({NetworkMap.ShownControl} of {path?.Length}) are drawn");
         yield return Shot("11-focused-ship-routes");
+
+        // DETweaks there but its fastest route switched off (as with FastestRoute.cfg off): RoutesApi.Available() false.
+        FieldInfo routeOn = AccessTools.Field(AccessTools.TypeByName("DETweaks.FastestRoute"), "Enabled");
+        routeOn.SetValue(null, false);
+        RemoteTechNet.ReadAt = -1f;
+        yield return new WaitForSeconds(1.5f);
+        W("DETweaks' fastest route off: " + Stats());
+        Check(!Routes.Available && NetworkMap.ShownScience == 0 && NetworkMap.ShownControl >= 1 && !RemoteTechNet.HadSpeeds && RemoteTechNet.Links.All(k => k.Speed < 0),
+            "DETweaks' fastest route switched off: no science route, the control route still drawn, links weighted by range to spare");
+        routeOn.SetValue(null, true);
+        RemoteTechNet.ReadAt = -1f;
+        yield return new WaitForSeconds(1.5f);
+        Check(Routes.Available && RemoteTechNet.HadSpeeds && NetworkMap.ShownScience >= 1, "switched back on: speeds and the science route back");
+
         Routes.UseDETweaks = false;
         RemoteTechNet.ReadAt = -1f;
         yield return new WaitForSeconds(1.5f);
