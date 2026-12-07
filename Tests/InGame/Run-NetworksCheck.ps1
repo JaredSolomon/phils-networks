@@ -5,8 +5,8 @@
 #     plus whole copies of PluginData and KSP_x64_Data\Plugins.
 #   - Adds, for this run only: the mods the check needs that the install lacks (copied from the main install, the files
 #     CKAN lists, md5-checked; see -FileList: RemoteTech, Kerbalism and its config, KSPCommunityFixes), Phil's Networks
-#     (this repo's GameData\PhilsNetworks), the check plugin and its test parts. No DETweaks: the check stands in for
-#     its routes itself.
+#     (this repo's GameData\PhilsNetworks), DETweaks 1.6 (-DETweaksDll, with the main install's AdditiveAntennas.cfg
+#     and FastestRoute.cfg, md5-checked; no MapLines.cfg, no CoverageProbe.cfg), the check plugin and its test parts.
 #   - Launches KSP once and waits for the check to quit it. Closes only the KSP it started: after a timeout, or at once
 #     if any other KSP starts meanwhile (Phil's main game).
 #   - Archives results, screenshots and logs in out\<time>.
@@ -17,6 +17,8 @@ param(
   [Parameter(Mandatory = $true)][string]$KspRoot,
   [string]$MainRoot = 'C:\Program Files (x86)\Steam\steamapps\common\Kerbal Space Program',
   [Parameter(Mandatory = $true)][string]$FileList,   # tab-separated: module, file (relative to the KSP root), bytes, md5
+  [Parameter(Mandatory = $true)][string]$DETweaksDll,
+  [Parameter(Mandatory = $true)][string]$DETweaksMd5,
   [int]$TimeoutMinutes = 20,
   [int]$StartMinutes = 10
 )
@@ -31,10 +33,15 @@ if (Get-Process KSP_x64 -ErrorAction SilentlyContinue) { 'ABORT: KSP is running'
 foreach ($f in "$repo\GameData\PhilsNetworks\Plugins\PhilsNetworks.dll", "$repo\GameData\PhilsNetworks\Textures\ToolbarIcon.png", "$here\bin\NetworksCheck.dll") {
   if (-not (Test-Path $f)) { "ABORT: not built: $f"; exit 2 }
 }
+if ((Get-FileHash $DETweaksDll -Algorithm MD5).Hash.ToLower() -ne $DETweaksMd5.ToLower()) { "ABORT: $DETweaksDll isn't md5 $DETweaksMd5"; exit 2 }
+$deSettings = @{ 'AdditiveAntennas.cfg' = '4065457c'; 'FastestRoute.cfg' = '970e4d60' }
+foreach ($s in $deSettings.Keys) {
+  $src = "$MainRoot\GameData\zzz_DefinitiveEdition\Settings\$s"
+  if (-not (Test-Path $src) -or -not (Get-FileHash $src -Algorithm MD5).Hash.ToLower().StartsWith($deSettings[$s])) { "ABORT: main's $s isn't md5 $($deSettings[$s])"; exit 2 }
+}
 $rows = Import-Csv $FileList -Delimiter "`t"
-$tempTop = @($rows | ForEach-Object { ($_.file -split '/')[0..1] -join '\' } | Sort-Object -Unique) + @('GameData\PhilsNetworks', 'GameData\zz_NetworksCheck', 'NetworksCheck', 'saves\zz_PhilsNet')
+$tempTop = @($rows | ForEach-Object { ($_.file -split '/')[0..1] -join '\' } | Sort-Object -Unique) + @('GameData\zzz_DefinitiveEdition', 'GameData\PhilsNetworks', 'GameData\zz_NetworksCheck', 'NetworksCheck', 'saves\zz_PhilsNet')
 foreach ($t in $tempTop) { if (Test-Path "$K\$t") { "ABORT: $t already exists in $K"; exit 3 } }
-if (Test-Path "$K\GameData\zzz_DefinitiveEdition") { 'ABORT: DETweaks is on this install; the check expects it absent'; exit 3 }
 New-Item -ItemType Directory -Force $arch, "$arch\kept" | Out-Null
 "Temporary folders: $($tempTop -join ', ')"
 
@@ -71,6 +78,14 @@ try {
   if (Test-Path "$K\GameData\KSPCommunityFixes") {
     New-Item -ItemType Directory -Force "$K\GameData\KSPCommunityFixes\PluginData" | Out-Null
     Set-Content "$K\GameData\KSPCommunityFixes\PluginData\PNGTextureCache.cfg" "userOptInChoiceDone = True`r`ntextureCacheEnabled = False" -Encoding ascii
+  }
+  # DETweaks 1.6 with the pack's two settings files it needs for routes (no MapLines.cfg, no CoverageProbe.cfg).
+  New-Item -ItemType Directory -Force "$K\GameData\zzz_DefinitiveEdition\Plugins", "$K\GameData\zzz_DefinitiveEdition\Settings" | Out-Null
+  Copy-Item $DETweaksDll "$K\GameData\zzz_DefinitiveEdition\Plugins\DETweaks.dll" -Force
+  "DETweaks DLL md5 " + (Get-FileHash "$K\GameData\zzz_DefinitiveEdition\Plugins\DETweaks.dll" -Algorithm MD5).Hash.ToLower()
+  foreach ($s in $deSettings.Keys) {
+    Copy-Item "$MainRoot\GameData\zzz_DefinitiveEdition\Settings\$s" "$K\GameData\zzz_DefinitiveEdition\Settings\" -Force
+    "Setting: $s md5 " + (Get-FileHash "$K\GameData\zzz_DefinitiveEdition\Settings\$s" -Algorithm MD5).Hash.ToLower()
   }
   # Phil's Networks (this build); the check and its test parts.
   New-Item -ItemType Directory -Force "$K\GameData\PhilsNetworks\Plugins", "$K\GameData\PhilsNetworks\Textures", "$K\GameData\zz_NetworksCheck\Plugins", "$K\NetworksCheck" | Out-Null

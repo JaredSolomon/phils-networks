@@ -1,7 +1,8 @@
 // NetworksCheck: throwaway in-game check of Phil's Networks. Not a mod; installed only for a D: test run, with the test
 // parts in NetworksTest.cfg. Does nothing unless <KSP>/NetworksCheck/run.flag exists. One launch, sandbox save
-// "zz_PhilsNet", RemoteTech as Phil plays it (Root, multiplier 0.5, relay rule off). DETweaks is not installed: this
-// file stands in for DETweaks 1.6's RoutesApi (test only, at the bottom), so the routes side can be checked too.
+// "zz_PhilsNet", RemoteTech as Phil plays it (Root, multiplier 0.5, relay rule off). DETweaks 1.6 is installed with the
+// pack's AdditiveAntennas.cfg and FastestRoute.cfg (no MapLines.cfg), so its RoutesApi gives the link speeds and the
+// science route. This file adds only a stand-in for DETweaks 1.5's map class (at the bottom), for the stand-aside rule.
 // Ships laid out like Phil's network (all marked Relay unless said):
 //   zz Signal I-IV          keostationary ring, each dish aimed at both ring neighbours; Signal I also at KSC, and the
 //                           one facing Duna at Duna (the planet)
@@ -229,7 +230,9 @@ public class NetworksCheck : MonoBehaviour
         W("Patches on RemoteTech's CheckVisibility: " + (info == null ? "none" : string.Join(", ", info.Owners.ToArray())));
         Check(NetworksPatch.Patched && NetworksPatch.StoodAside == null && info != null && info.Owners.Count == 1 && info.Owners[0] == NetworksPatch.HarmonyId,
             "Phil's Networks patched RemoteTech's map lines, and nothing else did");
-        Check(Routes.Bound, "DETweaks' routes found by name (the test stand-in for DETweaks 1.6's RoutesApi)");
+        Type routesApi = AccessTools.TypeByName("DETweaks.RoutesApi");
+        Check(Routes.Bound && Routes.Available && routesApi?.Assembly.GetName().Name == "DETweaks",
+            $"DETweaks 1.6's routes found by name and switched on (bound {Routes.Bound}, on {Routes.Available}, from {routesApi?.Assembly.GetName().Name})");
         Check(AccessTools.TypeByName("DETweaks.MapNetworks") != null && NetworksPatch.WhyStandAside(vis) == null,
             "DETweaks' old map class there, its MapLines.cfg setting absent: Phil's Networks draws (as after the install, MapLines.cfg removed)");
         UrlDir.UrlFile anyFile = GameDatabase.Instance.root.AllConfigFiles.First();
@@ -406,11 +409,11 @@ public class NetworksCheck : MonoBehaviour
         RemoteTechNet.ReadAt = -1f;
         RemoteTechNet.Refresh();
         int ships = RemoteTechNet.Nodes.Values.Count(n => n.Vessel != null), rtLinks = RemoteTechNet.Links.Count;
-        W($"RemoteTech network: {ships} ships, {RemoteTechNet.Nodes.Count - ships} ground stations, {rtLinks} links; speeds from DETweaks' routes: {RemoteTechNet.HadSpeeds}, stand-in calls {DETweaks.RoutesApi.SpeedCalls}");
+        W($"RemoteTech network: {ships} ships, {RemoteTechNet.Nodes.Count - ships} ground stations, {rtLinks} links; speeds from DETweaks' routes: {RemoteTechNet.HadSpeeds}");
         foreach (RemoteTechNet.Link k in RemoteTechNet.Links.OrderBy(k => k.A.Name).ThenBy(k => k.B.Name))
             W($"  link {k.A.Name} - {k.B.Name}: {(k.Dish ? "dish" : "omni")}, {k.Distance / 1000:0} km, {(k.Speed >= 0 ? (k.Speed.ToString("0.##") + " kB/s") : "speed unknown")}, weight {k.Weight:0.##}");
         Check(ships == names.Length && rtLinks >= 15, $"all {names.Length} test ships in RemoteTech's network, with links ({rtLinks})");
-        Check(RemoteTechNet.HadSpeeds && RemoteTechNet.Links.All(k => k.Speed >= 0 && Math.Abs(k.Weight - RemoteTechNet.Shade(k.Speed)) < 1e-9) && DETweaks.RoutesApi.SpeedCalls > 0,
+        Check(RemoteTechNet.HadSpeeds && RemoteTechNet.Links.All(k => k.Speed >= 0 && Math.Abs(k.Weight - RemoteTechNet.Shade(k.Speed)) < 1e-9) && RemoteTechNet.Links.Any(k => k.Speed > 0),
             "with DETweaks' routes: every link has its speed, and its weight is that speed on the map's scale");
 
         PlanetariumCamera cam = PlanetariumCamera.fetch;
@@ -606,10 +609,11 @@ public class NetworksCheck : MonoBehaviour
         Vessel munProbe = Find("zz Mun Probe");
         View(munProbe.mapObject, 6200f, 28f, 30f);
         yield return new WaitForSeconds(2.5f);
-        Guid[] path = RTApi.GetControlPath(munProbe.id);
-        W("zz Mun Probe: control route " + (path == null ? "none" : string.Join(" > ", path.Select(Label).ToArray())) + " (the stand-in's science route is the same); " + Stats());
-        Check(path != null && NetworkMap.ShownScience >= 1 && NetworkMap.ShownScience <= path.Length && NetworkMap.ShownControl >= 1 && NetworkMap.ShownControl <= path.Length,
-            $"with DETweaks' routes: the focused ship's science route ({NetworkMap.ShownScience} of {path?.Length} hops) and control route ({NetworkMap.ShownControl}) are drawn");
+        Guid[] path = RTApi.GetControlPath(munProbe.id), sci = Routes.SciencePath(munProbe.id);
+        W("zz Mun Probe: science route " + (sci == null ? "none" : string.Join(" > ", sci.Select(Label).ToArray())) +
+          "; control route " + (path == null ? "none" : string.Join(" > ", path.Select(Label).ToArray())) + "; " + Stats());
+        Check(sci != null && path != null && NetworkMap.ShownScience >= 1 && NetworkMap.ShownScience <= sci.Length && NetworkMap.ShownControl >= 1 && NetworkMap.ShownControl <= path.Length,
+            $"with DETweaks' routes: the focused ship's science route ({NetworkMap.ShownScience} of {sci?.Length} hops) and control route ({NetworkMap.ShownControl} of {path?.Length}) are drawn");
         yield return Shot("11-focused-ship-routes");
         Routes.UseDETweaks = false;
         RemoteTechNet.ReadAt = -1f;
@@ -743,31 +747,6 @@ public class NetworksCheck : MonoBehaviour
 
 namespace DETweaks
 {
-    // Test only: stands in for DETweaks 1.6's RoutesApi (DETweaks isn't on the test install), with the same methods,
-    // so the check can prove Phil's Networks' side of it. Speeds from distance (1,000 km: 10 MB/s, falling with the
-    // distance); the science route is RemoteTech's control route.
-    public static class RoutesApi
-    {
-        public static int SpeedCalls;
-
-        public static bool Available() => true;
-
-        public static bool LinkSpeed(Guid from, Guid to, out double rate)
-        {
-            SpeedCalls++;
-            rate = 0.0;
-            var net = RemoteTech.RTCore.Instance?.Network;
-            if (net == null) return false;
-            RemoteTech.ISatellite a = net[from], b = net[to];
-            if (a == null || b == null) return false;
-            double d = Math.Max(1.0, (a.Position - b.Position).magnitude);
-            rate = Math.Min(10.0, 1e7 / d);
-            return true;
-        }
-
-        public static Guid[] SciencePath(Guid ship) => RemoteTech.API.API.GetControlPath(ship);
-    }
-
-    // Test only: DETweaks 1.5's map class, by name only, so the stand-aside rule can be checked.
+    // Test only: DETweaks 1.5's map class (1.6 has none), by name only, so the stand-aside rule can be checked.
     public class MapNetworks { }
 }
