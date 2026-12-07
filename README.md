@@ -52,7 +52,8 @@ folder. Needs RemoteTech and [Harmony 2](https://github.com/KSPModdingLibs/Harmo
 install DETweaks 1.6 or later and remove
 `GameData/zzz_DefinitiveEdition/Settings/MapLines.cfg`, with KSP closed. Your
 networks come across by themselves the first time each save loads; DETweaks'
-old record is left in the save as it was. If DETweaks' own map is still
+old record is left in the save as it was (KSP notes in its log that no mod reads
+it any more; that's harmless). If DETweaks' own map is still
 switched on, Phil's Networks draws nothing and says so on screen, so the two
 never fight.
 
