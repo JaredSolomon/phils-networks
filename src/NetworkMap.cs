@@ -38,7 +38,6 @@ namespace PhilsNetworks
         // and ship mark drawn (the parts the brightness setting changes), added up.
         public static int Frames, ShownInside, ShownBetween, ShownRings, ShownScience, ShownControl, ShownMarks, PairsInside, PairsBetween, BigNetworks;
         public static float ShownNetworkAlpha;
-        public static readonly List<string> ShownLabels = new List<string>();
 
         static Material material;
         NetworksWindow window;
@@ -119,7 +118,6 @@ namespace PhilsNetworks
             if (window == null) return;     // not patched: this is on its way out
             PhilsNetworksScenario sc = PhilsNetworksScenario.Instance;
             NetworksPatch.Drawing = MapOpen && sc != null && sc.Look && !NetworksPatch.Holding && PlanetariumCamera.Camera != null;
-            if (!NetworksPatch.Drawing) labels.Clear();
 
             bool show = WindowWanted && MapOpen && sc != null;
             if (show && !window.IsOpen) window.Open();
@@ -135,19 +133,14 @@ namespace PhilsNetworks
         float px;                       // line width scale: a mockup pixel on this screen
         float bright;                   // the brightness setting, 0.2 to 1.5
         readonly List<CelestialBody> bodies = new List<CelestialBody>();
-        readonly List<Label> labels = new List<Label>();
         bool glOpen;
-
-        struct Label { public string Text; public Color Colour; public Vector2 At; }
 
         void AfterRender(Camera c)
         {
             if (!NetworksPatch.Drawing || c == null || c != PlanetariumCamera.Camera) return;
-            labels.Clear();
             try { Draw(c); }
             catch (Exception e)
             {
-                labels.Clear();
                 NetworksPatch.Failed("drawing the map", e);
             }
             finally
@@ -225,7 +218,6 @@ namespace PhilsNetworks
             PairsBetween = between.Count;
             BigNetworks = 0;
             foreach (bool b in big) if (b) BigNetworks++;
-            ShownLabels.Clear();
 
             GL.PushMatrix();
             material.SetPass(0);
@@ -233,8 +225,7 @@ namespace PhilsNetworks
             GL.Begin(GL.QUADS);
             glOpen = true;
 
-            // Orbit rings, one per orbit (ships sharing an orbit share a ring); the label goes above the highest point.
-            var tops = new Vector2?[sc.Networks.Count];
+            // Orbit rings, one per orbit (ships sharing an orbit share a ring).
             float ringAlpha = Lit(0.42f);
             for (int i = 0; i < sc.Networks.Count; i++)
             {
@@ -246,7 +237,7 @@ namespace PhilsNetworks
                     if (n.Group != i || !n.Visible || n.Vessel == null || n.Vessel.LandedOrSplashed) continue;
                     Orbit o = n.Vessel.orbit;
                     if (o == null || o.referenceBody == null || o.eccentricity >= 1.0 || !seen.Add(RingKey(o))) continue;
-                    if (Ring(o, Palette[m.Colour], ringAlpha, 1.2f, ref tops[i])) { ShownRings++; ShownNetworkAlpha += ringAlpha; }
+                    if (Ring(o, Palette[m.Colour], ringAlpha, 1.2f)) { ShownRings++; ShownNetworkAlpha += ringAlpha; }
                 }
             }
 
@@ -282,20 +273,6 @@ namespace PhilsNetworks
             GL.End();
             GL.PopMatrix();
             glOpen = false;
-
-            // Network names, above each network's highest ring point (or its highest ship); drawn with the lines, so
-            // KSP's own windows and buttons stay on top of them. Always at full brightness, to stay readable.
-            for (int i = 0; i < sc.Networks.Count; i++)
-            {
-                if (!big[i]) continue;
-                Vector2? top = tops[i];
-                foreach (RemoteTechNet.Node n in RemoteTechNet.Nodes.Values)
-                    if (n.Group == i && n.Shown && OnScreen(n.Screen) && (top == null || n.Screen.y > top.Value.y)) top = n.Screen;
-                if (top == null) continue;
-                string name = string.IsNullOrEmpty(sc.Networks[i].Name) ? "New network" : sc.Networks[i].Name;
-                labels.Add(new Label { Text = name, Colour = Palette[sc.Networks[i].Colour], At = top.Value });
-            }
-            if (!uiHidden) DrawLabels();
         }
 
         // A route's stops after the ship, as hops from the ship onwards; stops RemoteTech doesn't know end it.
@@ -357,8 +334,6 @@ namespace PhilsNetworks
         // ---- Geometry ----
 
         Vector3 Project(Vector3d world) => cam.WorldToScreenPoint(ScaledSpace.LocalToScaledSpace(world));
-
-        bool OnScreen(Vector3 s) => s.z > 0f && s.x > 0f && s.x < Screen.width && s.y > 0f && s.y < Screen.height;
 
         // Behind a planet or moon, seen from the camera.
         bool Hidden(Vector3d p)
@@ -447,9 +422,8 @@ namespace PhilsNetworks
             return c;
         }
 
-        // An orbit, as a ring of short pieces; pieces behind a planet are left out. Returns true if any piece was drawn,
-        // and moves `top` to the ring's highest on-screen point.
-        bool Ring(Orbit o, Color col, float alpha, float w, ref Vector2? top)
+        // An orbit, as a ring of short pieces; pieces behind a planet are left out. Returns true if any piece was drawn.
+        bool Ring(Orbit o, Color col, float alpha, float w)
         {
             const int N = 120;
             double e = o.eccentricity;
@@ -472,7 +446,6 @@ namespace PhilsNetworks
                     {
                         if (line.Count == 0) line.Add(prevS);
                         line.Add(ps);
-                        if (OnScreen(ps) && (top == null || ps.y > top.Value.y)) top = ps;
                     }
                     else if (line.Count > 0) { any |= Strip(line, col, w * px); line.Clear(); }
                 }
@@ -567,95 +540,6 @@ namespace PhilsNetworks
             }
             col.a = alpha;
             Strip(pts, col, w);
-        }
-
-        // ---- Labels ----
-
-        static Font labelFont;
-
-        // The font KSP's own windows use (or Unity's built-in Arial), drawn as glyphs from the font's texture in the
-        // same pass as the lines: under KSP's windows and buttons, as the lines are.
-        static Font LabelFont()
-        {
-            if (labelFont != null) return labelFont;
-            Font f = HighLogic.Skin != null && HighLogic.Skin.label != null ? HighLogic.Skin.label.font : null;
-            if (f == null || !f.dynamic) f = HighLogic.Skin != null ? HighLogic.Skin.font : null;
-            if (f == null || !f.dynamic) f = Resources.GetBuiltinResource<Font>("Arial.ttf");
-            return labelFont = f;
-        }
-
-        // Each name centred above its point; one that would overlap a name already placed goes a line higher (up to
-        // three lines), else it's left out.
-        void DrawLabels()
-        {
-            if (labels.Count == 0) return;
-            Font font = LabelFont();
-            if (font == null || font.material == null) return;
-            float ui = Mathf.Max(0.5f, GameSettings.UI_SCALE);
-            int size = Mathf.RoundToInt(14f * ui);
-            foreach (Label l in labels) font.RequestCharactersInTexture(l.Text, size, FontStyle.Bold);   // all first: asking can rebuild the texture
-            float lineH = size * 1.3f, gap = 8f * ui, outline = 1.5f * ui, descent = size * 0.25f;
-            var used = new List<Rect>();
-            var placed = new List<KeyValuePair<Label, Vector2>>();
-            foreach (Label l in labels)
-            {
-                float w = TextWidth(font, l.Text, size);
-                float x = Mathf.Round(Mathf.Clamp(l.At.x - w / 2f, 6f, Screen.width - w - 6f));
-                for (int line = 0; line < 4; line++)
-                {
-                    float y = Mathf.Round(Mathf.Clamp(l.At.y + gap + line * (lineH + 2f), 6f, Screen.height - lineH - 6f));
-                    var r = new Rect(x, y, w, lineH);
-                    bool clash = false;
-                    foreach (Rect u in used) if (u.Overlaps(r)) { clash = true; break; }
-                    if (clash) continue;
-                    used.Add(r);
-                    placed.Add(new KeyValuePair<Label, Vector2>(l, new Vector2(x, y)));
-                    break;
-                }
-            }
-            if (placed.Count == 0) return;
-            font.material.SetPass(0);
-            GL.PushMatrix();
-            GL.LoadPixelMatrix();
-            GL.Begin(GL.QUADS);
-            glOpen = true;
-            var dark = new Color(0.02f, 0.03f, 0.06f, 0.95f);
-            foreach (KeyValuePair<Label, Vector2> p in placed)
-            {
-                float bx = p.Value.x, by = p.Value.y + descent;
-                for (int dx = -1; dx <= 1; dx++)
-                    for (int dy = -1; dy <= 1; dy++)
-                        if (dx != 0 || dy != 0) Glyphs(font, p.Key.Text, size, bx + dx * outline, by + dy * outline, dark);
-                Glyphs(font, p.Key.Text, size, bx, by, p.Key.Colour);
-                ShownLabels.Add(p.Key.Text);
-            }
-            GL.End();
-            GL.PopMatrix();
-            glOpen = false;
-        }
-
-        static float TextWidth(Font font, string s, int size)
-        {
-            float w = 0f;
-            foreach (char ch in s)
-                if (font.GetCharacterInfo(ch, out CharacterInfo ci, size, FontStyle.Bold)) w += ci.advance;
-            return w;
-        }
-
-        // One line of text, its baseline at y (screen pixels, y up).
-        static void Glyphs(Font font, string s, int size, float x, float y, Color col)
-        {
-            GL.Color(col);
-            foreach (char ch in s)
-            {
-                if (!font.GetCharacterInfo(ch, out CharacterInfo ci, size, FontStyle.Bold)) continue;
-                float x0 = x + ci.minX, x1 = x + ci.maxX, y0 = y + ci.minY, y1 = y + ci.maxY;
-                GL.TexCoord2(ci.uvBottomLeft.x, ci.uvBottomLeft.y); GL.Vertex3(x0, y0, 0f);
-                GL.TexCoord2(ci.uvTopLeft.x, ci.uvTopLeft.y); GL.Vertex3(x0, y1, 0f);
-                GL.TexCoord2(ci.uvTopRight.x, ci.uvTopRight.y); GL.Vertex3(x1, y1, 0f);
-                GL.TexCoord2(ci.uvBottomRight.x, ci.uvBottomRight.y); GL.Vertex3(x1, y0, 0f);
-                x += ci.advance;
-            }
         }
 
         // ---- Material ----

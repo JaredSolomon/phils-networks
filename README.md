@@ -12,7 +12,8 @@ Part Hider and Phil's Toolbar Sorter, and shares their look.
 
 - **Your networks:** group your relays into networks, each with a name and a
   colour. A network's own links and its ships' orbits are drawn in its colour,
-  with its name above them, and a ring in its colour marks each of its ships.
+  and a ring in its colour marks each of its ships. The names stay in the
+  window, off the map.
 - **One line between networks:** two networks (or a network and the ground
   stations) are joined by one line, their strongest link right now, shaded from
   one network's colour to the other's.

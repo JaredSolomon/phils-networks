@@ -15,7 +15,8 @@
 //   zz Cosmographer         probe, Kerbin polar 300 km, omni; zz Mun Probe: probe, Mun polar 300 km, omni
 // Checks: patched, and when it would stand aside (DETweaks' own map on, another mod's patch); a save made with
 // DETweaks' Networks map (a DENetworks record) carried over, that record left untouched; the window built once (no
-// rebuild, no move, no resize while nothing changes); brightness changes the drawn lines and nothing else; the map
+// rebuild, no move, no resize while nothing changes); no network names on the map (0.1.1); brightness changes the
+// drawn lines and nothing else; the map
 // switch; delete with its confirm; networks made from suggestions, renamed, recoloured, a ship ticked, all through the
 // window's own buttons; one line per pair of networks and each network's own links (worked out here from RemoteTech's
 // links); the focused ship's routes with and without DETweaks' routes; zoomed out; an error puts RemoteTech's lines
@@ -117,7 +118,7 @@ public class NetworksCheck : MonoBehaviour
     static string Stats() =>
         $"inside {NetworkMap.ShownInside}/{NetworkMap.PairsInside}, between {NetworkMap.ShownBetween}/{NetworkMap.PairsBetween}, rings {NetworkMap.ShownRings}, " +
         $"marks {NetworkMap.ShownMarks}, science {NetworkMap.ShownScience}, control {NetworkMap.ShownControl}, network alpha {NetworkMap.ShownNetworkAlpha:0.000}, " +
-        $"big networks {NetworkMap.BigNetworks}, labels [{string.Join(", ", NetworkMap.ShownLabels.ToArray())}], RemoteTech lines {RtLines()}, frames {NetworkMap.Frames}";
+        $"big networks {NetworkMap.BigNetworks}, RemoteTech lines {RtLines()}, frames {NetworkMap.Frames}";
 
     // RemoteTech's own line objects right now (NetworkRenderer.mLines).
     static int RtLines()
@@ -440,8 +441,13 @@ public class NetworksCheck : MonoBehaviour
         View(kerbin.MapObject, 6200f, 28f, 30f);
         yield return new WaitForSeconds(2.5f);
         W("Carried-over networks: " + Stats());
-        Check(NetworksPatch.Drawing && RtLines() == 0 && NetworkMap.ShownInside > 0 && NetworkMap.ShownLabels.Contains("Old KEO"),
+        Check(NetworksPatch.Drawing && RtLines() == 0 && NetworkMap.ShownInside > 0 && NetworkMap.BigNetworks == 2 && NetworkMap.ShownMarks > 0,
             "the carried-over networks are drawn, RemoteTech's own lines hidden");
+        // 0.1.1, Phil: no network names on the map (the window keeps them). The names were drawn by NetworkMap itself
+        // (DrawLabels, glyphs from KSP's font); none of that may be left in the installed mod.
+        string[] nameDrawing = typeof(NetworkMap).GetMembers(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly)
+            .Select(m => m.Name).Where(n => n.Contains("Label") || n.Contains("Glyph") || n.Contains("Font") || n == "TextWidth").ToArray();
+        Check(nameDrawing.Length == 0, "no network names on the map: the map draws no text" + (nameDrawing.Length == 0 ? "" : " (still there: " + string.Join(", ", nameDrawing) + ")"));
         yield return Shot("1-carried-over");
 
         // ---- The window, from its toolbar button ----
@@ -464,7 +470,7 @@ public class NetworksCheck : MonoBehaviour
 
         // ---- Brightness ----
         float a100 = NetworkMap.ShownNetworkAlpha;
-        int n100 = NetworkMap.ShownInside + NetworkMap.ShownBetween + NetworkMap.ShownRings + NetworkMap.ShownMarks, l100 = NetworkMap.ShownLabels.Count;
+        int n100 = NetworkMap.ShownInside + NetworkMap.ShownBetween + NetworkMap.ShownRings + NetworkMap.ShownMarks;
         w.SlideBrightness(30);
         yield return new WaitForSeconds(1f);
         float a30 = NetworkMap.ShownNetworkAlpha;
@@ -472,7 +478,6 @@ public class NetworksCheck : MonoBehaviour
         W($"Brightness 100 %: {n100} network lines, rings and marks, alpha {a100:0.000}; 30 %: {n30}, alpha {a30:0.000} (x{a30 / Math.Max(a100, 1e-6f):0.000})");
         Check(sc.Brightness == 30 && n30 == n100 && n100 > 0 && a30 / a100 > 0.28f && a30 / a100 < 0.32f,
             "LINES 30 %: the same network lines, rings and marks, at 0.3 times the alpha");
-        Check(NetworkMap.ShownLabels.Count == l100, "names stay (always full brightness)");
         yield return Shot("3-brightness-30");
         w.SlideBrightness(150);
         yield return new WaitForSeconds(1f);
@@ -610,14 +615,13 @@ public class NetworksCheck : MonoBehaviour
         Check(NetworkMap.PairsBetween == expPairs.Count && NetworkMap.ShownBetween > 0,
             $"one line per pair of linked networks: {NetworkMap.PairsBetween} (expected {expPairs.Count}), {NetworkMap.ShownBetween} on screen");
         Check(NetworkMap.ShownRings >= 3 && NetworkMap.ShownMarks >= 8, $"orbit rings ({NetworkMap.ShownRings}) and member rings ({NetworkMap.ShownMarks}) drawn");
-        Check(NetworkMap.ShownLabels.Contains("KEO") && NetworkMap.ShownLabels.Contains("Link Daddies"), "network names shown: " + string.Join(", ", NetworkMap.ShownLabels.ToArray()));
         yield return Shot("8-networks-kerbin-and-mun");
         View(kerbin.MapObject, 1900f, 22f, 60f);
         yield return new WaitForSeconds(2f);
         yield return Shot("9-networks-kerbin");
         View(mun.MapObject, 520f, 30f, 200f);
         yield return new WaitForSeconds(2f);
-        Check(NetworkMap.ShownLabels.Contains("Mun Signal"), "Mun view: Mun Signal named");
+        Check(NetworkMap.ShownInside > 0 && NetworkMap.ShownMarks >= 3, $"Mun view: the Mun's networks drawn ({NetworkMap.ShownInside} inside links, {NetworkMap.ShownMarks} ship rings)");
         yield return Shot("10-networks-mun");
 
         // ---- A ship in focus: its two routes, with and without DETweaks' routes ----
@@ -660,8 +664,8 @@ public class NetworksCheck : MonoBehaviour
         View(sun.MapObject, 2.2e7f, 35f, 0f);
         yield return new WaitForSeconds(2.5f);
         W($"Solar system view (camera distance {cam.Distance:0}, max {cam.maxDistance:0}): " + Stats());
-        Check(NetworkMap.BigNetworks == 0 && NetworkMap.ShownRings == 0 && NetworkMap.ShownLabels.Count == 0,
-            "zoomed out to the solar system: every network is too small on screen, so no rings, names or inside lines");
+        Check(NetworkMap.BigNetworks == 0 && NetworkMap.ShownRings == 0 && NetworkMap.ShownInside == 0,
+            "zoomed out to the solar system: every network is too small on screen, so no rings or inside lines");
         Check(NetworkMap.ShownBetween >= 1, "the long Kerbin-Duna line stays");
         yield return Shot("12-solar-system");
 

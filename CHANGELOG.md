@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1 (not released)
+
+- Network names are no longer drawn on the map; they stay in the window.
+
 ## 0.1.0 (not released)
 
 First version: the Definitive Edition pack's Networks map view (DETweaks 1.5),
