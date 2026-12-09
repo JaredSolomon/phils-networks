@@ -1060,7 +1060,55 @@ public class NetworksCheck : MonoBehaviour
             $"after Set Orbit: a read about every half second ({Perf.Refresh.Count}), and the focused ship's routes asked once a read ({Perf.Paths.Count}), not every frame ({Perf.Draw.Count})");
         Check(Perf.Draw.BytesCount == 0 || Perf.Draw.Bytes / Perf.Draw.BytesCount < 256,
             $"drawing a frame makes next to no garbage ({(Perf.Draw.BytesCount == 0 ? "not measured" : Perf.Draw.Bytes / Perf.Draw.BytesCount + " bytes a frame")}, {Perf.BytesHow})");
+        // 0.2's own numbers from those ten seconds, before anything else adds to them.
+        int reads2 = Math.Max(1, Perf.Refresh.Count), frames2 = Math.Max(1, Perf.Draw.Count);
+        string new2 = $"0.2: a read {(Perf.Refresh.Ms - Perf.SpeedMs) / reads2:0.000} ms without DETweaks' link speeds (those {Perf.SpeedMs / reads2:0.000} ms a read, " +
+            $"slowest call {Perf.SlowestSpeedMs:0.000} ms); a frame {Perf.Draw.Ms / frames2:0.000} ms, " +
+            $"{(Perf.Draw.BytesCount == 0 ? "?" : (Perf.Draw.Bytes / Perf.Draw.BytesCount).ToString())} bytes; routes {Perf.Paths}";
         yield return Shot("16-after-set-orbit");
+
+        // ---- For comparison (test only): what 0.1.1 did, timed now on this network. Each frame it asked RemoteTech for
+        // the focused ship's control route and DETweaks for its science route, and read every ship's position through
+        // reflection; each read went through reflection for every ship, antenna and link (DETweaks' speeds aside). ----
+        Type satT = AccessTools.TypeByName("RemoteTech.ISatellite"), antT = AccessTools.TypeByName("RemoteTech.IAntenna");
+        PropertyInfo posP = AccessTools.Property(satT, "Position"), guidP = AccessTools.Property(satT, "Guid"), antsP = AccessTools.Property(satT, "Antennas");
+        PropertyInfo[] satPs = new[] { "Guid", "Name", "Visible", "isVessel", "parentVessel" }.Select(p => AccessTools.Property(satT, p)).ToArray();
+        PropertyInfo[] antPs = new[] { "CanTarget", "Dish", "Target" }.Select(p => AccessTools.Property(antT, p)).ToArray();
+        Type linkT = AccessTools.TypeByName("RemoteTech.SimpleTypes.NetworkLink`1").MakeGenericType(satT);
+        FieldInfo targetF = AccessTools.Field(linkT, "Target"), portF = AccessTools.Field(linkT, "Port");
+        Guid focusId = FlightGlobals.ActiveVessel.id;
+        var oldFrame = new Perf.Tally("0.1.1's extra work each frame");
+        var oldRead = new Perf.Tally("0.1.1's read without DETweaks' link speeds");
+        List<RemoteTech.ISatellite> sats = RemoteTech.RTCore.Instance.Network.ToList();
+        for (int i = 0; i < 60; i++)
+        {
+            Perf.Mark m = Perf.Start();
+            RTApi.GetControlPath(focusId);
+            Routes.SciencePath(focusId);
+            foreach (RemoteTech.ISatellite s in sats) posP.GetValue(s, null);
+            Perf.Stop(oldFrame, m);
+            if (i % 3 == 0)
+            {
+                m = Perf.Start();
+                foreach (RemoteTech.ISatellite s in RemoteTech.RTCore.Instance.Network)
+                {
+                    foreach (PropertyInfo p in satPs) p.GetValue(s, null);
+                    if (antsP.GetValue(s, null) is IEnumerable ants) foreach (object a in ants) foreach (PropertyInfo p in antPs) p.GetValue(a, null);
+                }
+                foreach (var kv in RemoteTech.RTCore.Instance.Network.Graph)
+                    foreach (var l in kv.Value)
+                    {
+                        object t = targetF.GetValue(l);
+                        guidP.GetValue(t, null);
+                        portF.GetValue(l)?.ToString();
+                        posP.GetValue(t, null);
+                        posP.GetValue(t, null);
+                    }
+                Perf.Stop(oldRead, m);
+            }
+            yield return null;
+        }
+        W($"Cost, 0.1.1's way against 0.2's, with {sats.Count} ships and stations: 0.1.1: {oldRead}; {oldFrame} (on top of the frame's drawing). {new2}");
         float flightSlowest = slowestFrame;
         sc = PhilsNetworksScenario.Instance;
         sc.Look = false;
