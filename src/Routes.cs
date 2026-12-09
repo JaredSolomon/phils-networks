@@ -21,7 +21,12 @@ namespace PhilsNetworks
         static Func<bool> available;
         static SpeedFn speed;
         static Func<Guid, Guid[]> sciencePath;
-        static bool failed;
+        // A failure (as when RemoteTech can't read a ship that's being moved) skips DETweaks' answers that moment; ten in
+        // a row, with no answer between, and they're left alone for the session.
+        static int inARow;
+        static bool failed => inARow >= 10;
+        // Failures this session: RemoteTechNet.Refresh notices one during its read.
+        public static int Failures { get; private set; }
 
         // DETweaks' routes were found.
         public static bool Bound { get; private set; }
@@ -61,7 +66,12 @@ namespace PhilsNetworks
         {
             rate = 0.0;
             if (!Bound || !UseDETweaks || failed) return false;
-            try { return speed(from, to, out rate); }
+            try
+            {
+                bool known = speed(from, to, out rate);
+                inARow = 0;
+                return known;
+            }
             catch (Exception e) { Fail(e); return false; }
         }
 
@@ -69,14 +79,23 @@ namespace PhilsNetworks
         public static Guid[] SciencePath(Guid ship)
         {
             if (!Bound || !UseDETweaks || failed) return null;
-            try { return sciencePath(ship); }
+            try
+            {
+                Guid[] path = sciencePath(ship);
+                inARow = 0;
+                return path;
+            }
             catch (Exception e) { Fail(e); return null; }
         }
 
         static void Fail(Exception e)
         {
-            failed = true;
-            Debug.Log("[PhilsNetworks] DETweaks' routes failed (" + e.GetType().Name + ": " + e.Message + "), so this session links are weighted by range to spare and science routes aren't shown.");
+            Failures++;
+            inARow++;
+            if (Failures <= 3)
+                Debug.Log("[PhilsNetworks] DETweaks' routes failed this moment (" + e.GetType().Name + ": " + e.Message + "); links are weighted by range to spare until they answer again.");
+            if (inARow == 10)
+                Debug.Log("[PhilsNetworks] DETweaks' routes failed ten times in a row, so this session links are weighted by range to spare and science routes aren't shown.");
         }
     }
 }

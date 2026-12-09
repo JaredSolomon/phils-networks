@@ -71,14 +71,19 @@ RemoteTech draws one line object per link, all the same. A Harmony prefix on
 RemoteTech's `NetworkRenderer.CheckVisibility` says "not visible" while this mod
 draws, so RemoteTech frees its line objects (and makes them again as soon as it
 stops). This mod reads RemoteTech's network by name (its ships, ground stations
-and links, at most every half second) and draws its own lines in screen pixels
-after the map camera renders, leaving out pieces hidden behind planets.
+and links, at most every half second, through compiled getters, reusing what it
+read last time) and draws its own lines in screen pixels after the map camera
+renders, leaving out pieces hidden behind planets. Drawing a frame makes no
+garbage.
 
 Link speeds and the science route come from DETweaks' `DETweaks.RoutesApi`
-when it's installed, found by name at the main menu.
+when it's installed, found by name at the main menu. The focused ship's two
+routes are asked for once per read, not every frame.
 
-If anything goes wrong while drawing, RemoteTech's own lines come back at once
-for two seconds; after ten errors in a session they stay until KSP restarts. If
+A ship RemoteTech can't read for a moment (it throws while a ship has no signal
+processor, as while KSP packs or moves it) is left out of that read. If anything
+else goes wrong while drawing, RemoteTech's own lines come back at once for two
+seconds; after ten errors in a session they stay until KSP restarts. If
 RemoteTech isn't found (or has changed), nothing is patched.
 
 ## The save record

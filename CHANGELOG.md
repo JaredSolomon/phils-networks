@@ -13,6 +13,14 @@
   other's, as its colour already did.
 - Saves from 0.1 look the same on first load: their brightness goes to every
   network, and the routes start at 100 % in cyan and coral.
+- Map view stutter fixed: reading RemoteTech's network every half second makes
+  next to no garbage now (no reflection calls, nodes and links reused), drawing
+  makes none, and the focused ship's routes are asked for once a read instead of
+  every frame.
+- A ship RemoteTech can't read for a moment (while KSP packs or moves it, as the
+  debug menu's Set Orbit does) is left out until it can be; it no longer counts
+  as a map error that brings RemoteTech's lines back. A failure in DETweaks'
+  routes skips them for that moment only, not for the session.
 
 ## 0.1.1 (not released)
 

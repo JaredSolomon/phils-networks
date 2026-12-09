@@ -36,6 +36,7 @@ namespace PhilsNetworks
         readonly NetworkMap map;
         RectTransform root, listArea, content;
         Text pillText, brightText, footText;
+        int pillShown = -1, brightShown = -1;     // what those two say, so they're only rewritten when it changes
         Btn close, mapNetworks, mapRemoteTech;
         Slider slider;                  // the open row's brightness, if a row is open
         CanvasGroup sliderLook;
@@ -134,6 +135,7 @@ namespace PhilsNetworks
             RectTransform pill = Ui.Node(root, "Count").At(W - 48 - 104, 11, 104, 24);
             Ui.Box(pill, Look.Round(Look.Panel3, Look.Panel3, 11));
             pillText = Ui.Label(Ui.Node(pill, "Text").Stretch(), "", Look.Display, 14, Look.Ink2, TextAnchor.MiddleCenter);
+            pillShown = -1;
             close = Btn.Make(root, "Close", W - 38, 8, 30, 30, () => map.CloseFromWindow())
                 .Skin(null, Look.Round(Look.Panel3, Look.Panel3, 6)).Colors(Look.Ink2, Look.Ink, Look.Ink).WithGlyph(Look.Cross, 12);
 
@@ -303,11 +305,11 @@ namespace PhilsNetworks
                 }
                 if (open >= sc.Networks.Count || open == OpenScience && !Routes.Available) open = -1;
                 typing = nameField != null && nameField.isFocused;
-                string key = Key(sc);
-                if (key != shownKey && !typing && !move.Dragging)
+                Key(sc);
+                if (!Same(key, shownKey) && !typing && !move.Dragging)
                 {
                     Fill(sc);
-                    shownKey = key;
+                    shownKey = key.ToString();
                 }
 
                 foreach (Btn b in buttons) b.Refresh();
@@ -320,11 +322,16 @@ namespace PhilsNetworks
                 {
                     slider.interactable = sc.Look;
                     sliderLook.alpha = sc.Look ? 1f : 0.35f;
-                    float v = Mathf.Round(sliderGet() / 10f);
+                    int percent = sliderGet();
+                    float v = Mathf.Round(percent / 10f);
                     if (slider.value != v) slider.SetValueWithoutNotify(v);
-                    Set(brightText, sliderGet() + "%");
+                    if (percent != brightShown) { brightShown = percent; Set(brightText, percent + "%"); }
                 }
-                Set(pillText, sc.Networks.Count + (sc.Networks.Count == 1 ? " network" : " networks"));
+                if (sc.Networks.Count != pillShown)
+                {
+                    pillShown = sc.Networks.Count;
+                    Set(pillText, pillShown + (pillShown == 1 ? " network" : " networks"));
+                }
                 bool failed = NetworksPatch.GaveUp;
                 Set(footText, failed ? "Drawing failed this session: RemoteTech's own lines are back" : Footer);
                 footText.color = failed ? Look.Warn : Look.Ink3;
@@ -360,10 +367,15 @@ namespace PhilsNetworks
                 if (t.Key != null) Set(t.Key, Suggestions.OrbitText(t.Value.Vessel));
         }
 
-        string Key(PhilsNetworksScenario sc)
+        // What the list shows, written into `key` each frame (one builder, kept): the list is rebuilt when it changes.
+        readonly StringBuilder key = new StringBuilder();
+
+        void Key(PhilsNetworksScenario sc)
         {
             // Brightness isn't in it: the open row's slider follows it in place, so dragging never rebuilds the list.
-            var sb = new StringBuilder().Append(open).Append(confirmDelete ? "!" : "").Append(suggestionsOpen ? "s" : "")
+            StringBuilder sb = key;
+            sb.Length = 0;
+            sb.Append(open).Append(confirmDelete ? "!" : "").Append(suggestionsOpen ? "s" : "")
                 .Append(Routes.Available ? "S" : "-").Append(sc.Science.Colour).Append('/').Append(sc.Control.Colour);
             foreach (Network m in sc.Networks)
             {
@@ -372,8 +384,18 @@ namespace PhilsNetworks
             }
             sb.Append("#");
             foreach (RemoteTechNet.Node n in ships) sb.Append(n.Pid).Append(n.Relay ? 'r' : '-').Append(n.Name).Append(',');
-            foreach (Suggestion s in suggestions) sb.Append('*').Append(s.Why).Append(string.Join(",", s.Ships.Select(n => n.Pid.ToString()).ToArray()));
-            return sb.ToString();
+            foreach (Suggestion s in suggestions)
+            {
+                sb.Append('*').Append(s.Why);
+                foreach (RemoteTechNet.Node n in s.Ships) sb.Append(',').Append(n.Pid);
+            }
+        }
+
+        static bool Same(StringBuilder sb, string s)
+        {
+            if (s == null || sb.Length != s.Length) return false;
+            for (int i = 0; i < s.Length; i++) if (sb[i] != s[i]) return false;
+            return true;
         }
 
         // ---- The list ----------------------------------------------------------------------
@@ -520,6 +542,7 @@ namespace PhilsNetworks
             y += 22;
             BuildSlider(Ui.Node(content, "Brightness").At(EdX0, y + 6, EdW - 46 - 10, 28), PhilsNetworksScenario.MinBrightness, max, get, set);
             brightText = Ui.Label(Ui.Node(content, "BrightnessValue").At(EdX0 + EdW - 46, y, 46, 40), get() + "%", Look.Display, 15, Look.Ink2, TextAnchor.MiddleRight);
+            brightShown = get();
             return y + 40;
         }
 

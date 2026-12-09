@@ -167,53 +167,87 @@ namespace PhilsNetworks
         // A line's alpha at a brightness in % (at most fully solid).
         static float Lit(float alpha, int percent) => Mathf.Min(1f, alpha * percent / 100f);
 
+        // Kept from frame to frame, so drawing makes no garbage.
+        readonly Dictionary<uint, int> netOf = new Dictionary<uint, int>();
+        bool[] big = new bool[0];
+        readonly List<KeyValuePair<RemoteTechNet.Node, RemoteTechNet.Node>> science = new List<KeyValuePair<RemoteTechNet.Node, RemoteTechNet.Node>>();
+        readonly List<KeyValuePair<RemoteTechNet.Node, RemoteTechNet.Node>> control = new List<KeyValuePair<RemoteTechNet.Node, RemoteTechNet.Node>>();
+        readonly HashSet<RemoteTechNet.Link> onRoute = new HashSet<RemoteTechNet.Link>();
+        readonly List<RemoteTechNet.Link> inside = new List<RemoteTechNet.Link>();
+        readonly Dictionary<long, RemoteTechNet.Link> between = new Dictionary<long, RemoteTechNet.Link>();
+        // The focused ship's two routes, asked of DETweaks and RemoteTech once per read of the network (or when the
+        // focus changes), not every frame.
+        Guid pathsFor;
+        int pathsRead = -1;
+        Guid[] sciencePath, controlPath;
+
         void Draw(Camera c)
         {
             PhilsNetworksScenario sc = PhilsNetworksScenario.Instance;
             if (sc == null) return;
             RemoteTechNet.Refresh();
+            Perf.Mark frame = Perf.Start();
             cam = c;
             camPos = ScaledSpace.ScaledToLocalSpace(cam.transform.position);
             px = Mathf.Max(1f, Screen.height / 720f);
             bodies.Clear();
             if (FlightGlobals.Bodies != null) bodies.AddRange(FlightGlobals.Bodies);
 
-            // Which network each ship is in.
-            var netOf = new Dictionary<uint, int>();
+            // Which network each ship is in. A ship whose place can't be read this frame is left out of it.
+            netOf.Clear();
             for (int i = 0; i < sc.Networks.Count; i++)
                 foreach (uint id in sc.Networks[i].Ships) netOf[id] = i;
             foreach (RemoteTechNet.Node n in RemoteTechNet.Nodes.Values)
             {
-                n.Pos = RemoteTechNet.Position(n);
+                n.Broken = !RemoteTechNet.Where(n, out n.Pos);
+                if (n.Broken)
+                {
+                    n.Screen = new Vector3(0f, 0f, -1f);
+                    n.Shown = false;
+                    n.Group = RemoteTechNet.None;
+                    continue;
+                }
                 n.Screen = Project(n.Pos);
                 n.Shown = n.Visible && n.Screen.z > 0f && !Hidden(n.Pos);
                 n.Group = n.Ground ? RemoteTechNet.Home : n.Vessel != null && netOf.TryGetValue(n.Pid, out int g) ? g : RemoteTechNet.None;
             }
 
             // How big each network is on screen: too small (zoomed far out) and it draws nothing.
-            var big = new bool[sc.Networks.Count];
+            if (big.Length != sc.Networks.Count) big = new bool[sc.Networks.Count];
             for (int i = 0; i < sc.Networks.Count; i++) big[i] = Extent(i) >= 14f * px;
 
             // The ship in focus and its two routes.
             Vessel focus = PlanetariumCamera.fetch != null && PlanetariumCamera.fetch.target != null ? PlanetariumCamera.fetch.target.vessel : null;
             if (focus == null && HighLogic.LoadedSceneIsFlight) focus = FlightGlobals.ActiveVessel;
-            var science = new List<KeyValuePair<RemoteTechNet.Node, RemoteTechNet.Node>>();
-            var control = new List<KeyValuePair<RemoteTechNet.Node, RemoteTechNet.Node>>();
-            var onRoute = new HashSet<RemoteTechNet.Link>();
-            if (focus != null && RemoteTechNet.Nodes.TryGetValue(focus.id, out RemoteTechNet.Node start))
+            science.Clear();
+            control.Clear();
+            onRoute.Clear();
+            if (focus != null)
             {
-                Hops(start, Routes.SciencePath(focus.id), science);
-                Hops(start, RemoteTechNet.ControlPath(focus.id), control);
+                if (focus.id != pathsFor || RemoteTechNet.Reads != pathsRead)
+                {
+                    Perf.Mark m = Perf.Start();
+                    pathsFor = focus.id;
+                    pathsRead = RemoteTechNet.Reads;
+                    sciencePath = Routes.SciencePath(focus.id);
+                    controlPath = RemoteTechNet.ControlPath(focus.id);
+                    Perf.Stop(Perf.Paths, m);
+                }
+                if (RemoteTechNet.Nodes.TryGetValue(focus.id, out RemoteTechNet.Node start) && !start.Broken)
+                {
+                    Hops(start, sciencePath, science);
+                    Hops(start, controlPath, control);
+                }
             }
             foreach (RemoteTechNet.Link k in RemoteTechNet.Links)
                 if (OnHops(k, science) || OnHops(k, control)) onRoute.Add(k);
 
             // Each network's own links; between networks, one link per pair (the fastest, then the shortest).
-            var inside = new List<RemoteTechNet.Link>();
-            var between = new Dictionary<long, RemoteTechNet.Link>();
+            inside.Clear();
+            between.Clear();
             foreach (RemoteTechNet.Link k in RemoteTechNet.Links)
             {
-                if (!k.A.Visible || !k.B.Visible) continue;
+                if (!k.A.Visible || !k.B.Visible || k.A.Broken || k.B.Broken) continue;
                 int ga = k.A.Group, gb = k.B.Group;
                 if (ga == RemoteTechNet.None || gb == RemoteTechNet.None) continue;
                 if (ga == gb)
@@ -279,16 +313,17 @@ namespace PhilsNetworks
             GL.End();
             GL.PopMatrix();
             glOpen = false;
+            Perf.Stop(Perf.Draw, frame);
         }
 
-        // A route's stops after the ship, as hops from the ship onwards; stops RemoteTech doesn't know end it.
+        // A route's stops after the ship, as hops from the ship onwards; stops this frame doesn't have end it.
         static void Hops(RemoteTechNet.Node start, Guid[] path, List<KeyValuePair<RemoteTechNet.Node, RemoteTechNet.Node>> into)
         {
             if (path == null) return;
             RemoteTechNet.Node at = start;
             foreach (Guid g in path)
             {
-                if (!RemoteTechNet.Nodes.TryGetValue(g, out RemoteTechNet.Node next)) break;
+                if (!RemoteTechNet.Nodes.TryGetValue(g, out RemoteTechNet.Node next) || next.Broken) break;
                 if (next != at) into.Add(new KeyValuePair<RemoteTechNet.Node, RemoteTechNet.Node>(at, next));
                 at = next;
             }

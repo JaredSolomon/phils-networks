@@ -21,8 +21,10 @@
 // confirm; networks made from suggestions, renamed, recoloured, a ship ticked, all through the window's own buttons;
 // one line per pair of networks and each network's own links (worked out here from RemoteTech's links); the focused
 // ship's routes with and without DETweaks' routes, their colour and brightness from their rows; zoomed out; an error
-// puts RemoteTech's lines back; saved and loaded (version 2); a version 1 record (0.1) loaded as it looked; flight map
-// view. Screenshots of each look.
+// puts RemoteTech's lines back; a ship RemoteTech can't read for a moment (no signal processor) left out, not an error;
+// saved and loaded (version 2); a version 1 record (0.1) loaded as it looked; a network about Phil's size (Minmus
+// added), timed against RemoteTech's own lines in the Tracking Station and flight map view, and through the debug
+// menu's Set Orbit (Phil's stutter in 0.1.1); flight map view. Screenshots of each look.
 // Output: <KSP>/NetworksCheck/results.log and *.png. Ends with [NETWORKS-CHECK-DONE] and quits KSP.
 using System;
 using System.Collections;
@@ -45,6 +47,7 @@ public class NetworksCheck : MonoBehaviour
     int pass, fail;
     readonly List<string> errors = new List<string>();
     readonly List<string> ours = new List<string>();
+    int brokeFrom = -1, brokeTo = -1;       // the errors logged while a ship had no signal processor (test only)
 
     void Start()
     {
@@ -76,15 +79,22 @@ public class NetworksCheck : MonoBehaviour
             yield return cur;
         }
         W("Phil's Networks lines in the log: " + string.Join(" / ", ours.Select(l => l.Length > 400 ? l.Substring(0, 400) + "..." : l).ToArray()));
-        W("Errors and exceptions logged during the check: " + errors.Count);
-        foreach (string e in errors.Take(60)) W("  " + e);
+        // While zz Mun Signal II had no signal processor, RemoteTech and other mods threw for it, as in Phil's game: those
+        // are listed apart (none may be Phil's Networks').
+        int to = brokeTo >= 0 ? brokeTo : errors.Count;
+        List<string> unreadableErrors = brokeFrom >= 0 ? errors.Skip(brokeFrom).Take(to - brokeFrom).ToList() : new List<string>();
+        List<string> rest = brokeFrom >= 0 ? errors.Take(brokeFrom).Concat(errors.Skip(to)).ToList() : errors;
+        W($"Errors other mods logged while a ship had no signal processor (test only): {unreadableErrors.Count}");
+        foreach (string e in unreadableErrors.GroupBy(e => e.Length > 160 ? e.Substring(0, 160) : e).Select(gr => $"{gr.Count()}x {gr.Key}").Take(12)) W("  " + e);
+        W("Errors and exceptions logged during the rest of the check: " + rest.Count);
+        foreach (string e in rest.Take(60)) W("  " + e);
         Check(!errors.Any(e => e.Contains("PhilsNetworks")), "no errors or exceptions from Phil's Networks during the check");
         // KSP's own two lines each time a scene loads a save record whose mod is gone (Phil's save logs the same for
         // ResearchBodies): expected for the old DENetworks record once DETweaks 1.6 is in.
         bool Orphan(string e) => e.Contains("Error: Cannot find a Module of typename 'DENetworks'") || e.Contains("Error: ScenarioModule is null.");
-        int orphan = errors.Count(Orphan);
-        Check(errors.Count(e => !Orphan(e)) == 0,
-            $"no errors or exceptions during the check, apart from KSP's own {orphan} lines for the old DENetworks record (its mod gone)");
+        int orphan = rest.Count(Orphan);
+        Check(rest.Count(e => !Orphan(e)) == 0,
+            $"no errors or exceptions during the rest of the check, apart from KSP's own {orphan} lines for the old DENetworks record (its mod gone)");
         W($"[NETWORKS-CHECK-DONE] {pass} pass, {fail} fail");
         yield return new WaitForSeconds(2f);
         Application.Quit();
@@ -134,6 +144,33 @@ public class NetworksCheck : MonoBehaviour
         float mine = atA ? l.AlphaA : l.AlphaB, other = atA ? l.AlphaB : l.AlphaA;
         int og = atA ? l.GroupB : l.GroupA;
         return og == RemoteTechNet.Home ? Near(mine, other, 0.001f) : other > 0 && Near(mine / other, ratio, 0.01f);
+    }
+
+    // Frame times for a few seconds as things stand: the median, the slowest, and how many frames took over twice the
+    // median (a stutter); garbage collections and the Mono heap meanwhile; and Phil's Networks' own timings.
+    float slowestFrame, medianFrame;
+    int stutters, collections;
+    IEnumerator Frames(string what, float seconds)
+    {
+        var ms = new List<float>();
+        int gc0 = GC.CollectionCount(0);
+        long heap0 = GC.GetTotalMemory(false);
+        Perf.Clear();
+        float t0 = Time.realtimeSinceStartup;
+        yield return null;
+        while (Time.realtimeSinceStartup - t0 < seconds)
+        {
+            yield return null;
+            ms.Add(Time.unscaledDeltaTime * 1000f);
+        }
+        ms.Sort();
+        medianFrame = ms.Count == 0 ? 0f : ms[ms.Count / 2];
+        slowestFrame = ms.Count == 0 ? 0f : ms[ms.Count - 1];
+        stutters = ms.Count(x => x > 2f * medianFrame);
+        collections = GC.CollectionCount(0) - gc0;
+        W($"{what}: {ms.Count} frames in {seconds:0} s, median {medianFrame:0.0} ms, slowest {slowestFrame:0.0} ms, {stutters} over twice the median; " +
+          $"{collections} garbage collections; Mono heap {heap0 / 1048576.0:0} -> {GC.GetTotalMemory(false) / 1048576.0:0} MB");
+        W($"  Phil's Networks meanwhile: {Perf.Report()}");
     }
 
     // RemoteTech's own line objects right now (NetworkRenderer.mLines).
@@ -245,6 +282,7 @@ public class NetworksCheck : MonoBehaviour
     IEnumerator Run()
     {
         yield return new WaitForSeconds(3f);
+        Perf.On = true;
 
         // ---- Startup: patched; when it would stand aside ----
         MethodInfo vis = AccessTools.Method(typeof(RemoteTech.NetworkRenderer), "CheckVisibility");
@@ -754,13 +792,13 @@ public class NetworksCheck : MonoBehaviour
         // ---- An error while drawing ----
         View(kerbin.MapObject, 6200f, 28f, 30f);
         yield return new WaitForSeconds(1.5f);
-        FieldInfo handle = typeof(RemoteTechNet).GetField("satPosition", BindingFlags.NonPublic | BindingFlags.Static);
+        FieldInfo handle = typeof(RemoteTechNet).GetField("getCore", BindingFlags.NonPublic | BindingFlags.Static);
         int e0 = NetworksPatch.Errors;
         Check(handle != null && e0 == 0, $"no map errors before the error test ({e0})");
         object saved = handle?.GetValue(null);
         handle?.SetValue(null, null);
         RemoteTechNet.ReadAt = -1f;
-        W("Test only: Phil's Networks' handle on RemoteTech's ship positions taken away");
+        W("Test only: Phil's Networks' handle on RemoteTech itself taken away");
         yield return new WaitForSeconds(1f);
         int during = RtLines();
         Check(NetworksPatch.Errors >= e0 + 1 && !NetworksPatch.Drawing && during > 0, $"an error: RemoteTech's own lines back at once ({during}), errors counted ({NetworksPatch.Errors - e0})");
@@ -769,6 +807,34 @@ public class NetworksCheck : MonoBehaviour
         yield return new WaitForSeconds(3f);
         Check(NetworksPatch.Drawing && RtLines() == 0 && NetworkMap.ShownInside > 0 && !NetworksPatch.GaveUp, "two seconds later the networks are back");
         Check(ours.Count(l => l.Contains("An error in")) == 1, "the error is logged once, with its stack");
+
+        // ---- A ship RemoteTech can't read for a moment: no signal processor, as while KSP packs or moves it (Phil's
+        // 0.1.1 error, for a newly registered ship). RemoteTech's own getters throw for it; other mods' too. ----
+        Vessel ms2 = Find("zz Mun Signal II");
+        RemoteTech.VesselSatellite unreadable = RemoteTech.RTCore.Instance.Satellites[ms2.id];
+        List<RemoteTech.ISignalProcessor> keepSpus = unreadable?.SignalProcessors;
+        int e1 = NetworksPatch.Errors, skipped0 = RemoteTechNet.Skipped, failures0 = Routes.Failures;
+        Check(unreadable != null && keepSpus != null && keepSpus.Count > 0 && RemoteTechNet.Nodes.ContainsKey(ms2.id), "zz Mun Signal II is in RemoteTech's network and on the map");
+        if (unreadable == null || keepSpus == null) yield break;
+        brokeFrom = errors.Count;
+        unreadable.SignalProcessors = new List<RemoteTech.ISignalProcessor>();
+        RemoteTechNet.ReadAt = -1f;
+        W("Test only: zz Mun Signal II's signal processors taken away in RemoteTech for two seconds");
+        yield return new WaitForSeconds(2f);
+        bool readWhileBroken = RemoteTechNet.Nodes.ContainsKey(ms2.id);
+        W($"While RemoteTech can't read it: {Stats()}; left out {RemoteTechNet.Skipped - skipped0} times; map errors {NetworksPatch.Errors - e1}; " +
+          $"DETweaks' routes failed {Routes.Failures - failures0} times; errors other mods logged meanwhile {errors.Count - brokeFrom}");
+        Check(!readWhileBroken && RemoteTechNet.Skipped > skipped0, "the ship RemoteTech can't read is left out of the map's reads");
+        Check(NetworksPatch.Errors == e1 && NetworksPatch.Drawing && RtLines() == 0 && NetworkMap.ShownInside > 0,
+            "not a map error: the networks still drawn, RemoteTech's own lines still hidden");
+        yield return Shot("12b-one-ship-unreadable");
+        unreadable.SignalProcessors = keepSpus;
+        W("Its signal processors put back");
+        RemoteTechNet.ReadAt = -1f;
+        yield return new WaitForSeconds(2.5f);
+        brokeTo = errors.Count;
+        Check(RemoteTechNet.Nodes.ContainsKey(ms2.id) && NetworksPatch.Errors == e1 && !NetworksPatch.GaveUp && Routes.Available && RemoteTechNet.HadSpeeds,
+            "put back: the ship is on the map again; still no map errors, DETweaks' routes and speeds still on");
 
         // ---- Saved and loaded: brightness, routes and window spot kept, a renamed ship stays in, a destroyed one drops out ----
         button?.SetTrue(true);
@@ -893,6 +959,54 @@ public class NetworksCheck : MonoBehaviour
             && savedNets.All(n => n.GetValue("brightness") == "60" && !n.HasValue("orbitLines")) && Route(scen, "Science")?.GetValue("colour") == "0" && Route(scen, "Control")?.GetValue("colour") == "1",
             "saved again as version 2: each network at 60 %, no orbitLines, the routes' own records");
 
+        // ---- A network about Phil's size (19 relays): Minmus ships and the links to them, a ring in low orbit ----
+        CelestialBody minmus = FlightGlobals.Bodies.First(b => b.bodyName == "Minmus");
+        double ut = Planetarium.GetUniversalTime();
+        string[] more = { "zz Minmus Signal I", "zz Minmus Signal II", "zz Minmus Signal III", "zz Kerbin-Minmus Link I", "zz Kerbin-Minmus Link II",
+            "zz Kerbin Low I", "zz Kerbin Low II", "zz Kerbin Low III" };
+        foreach (string n in more) { id[n] = Guid.NewGuid(); labels[id[n]] = n; }
+        for (int i = 0; i < 3; i++)
+            Spawn(more[i], "NetRelay", new Orbit(0, 0, minmus.Radius + 300000, 0, 0, i * 2 * Math.PI / 3, ut, minmus), VesselType.Relay, id[more[i]],
+                id[more[(i + 1) % 3]], id[more[(i + 2) % 3]], id[more[3 + i % 2]]);
+        for (int i = 0; i < 2; i++)
+            Spawn(more[3 + i], "NetRelay", new Orbit(0, 0, 30000000, 0, 0, i * Math.PI, ut, kerbin), VesselType.Relay, id[more[3 + i]],
+                id[more[0]], id[more[1]], id[names[i * 2]]);
+        for (int i = 0; i < 3; i++)
+            Spawn(more[5 + i], "NetRelay", new Orbit(0, 0, kerbin.Radius + 600000, 0, 0, i * 2 * Math.PI / 3, ut, kerbin), VesselType.Relay, id[more[5 + i]]);
+        yield return new WaitForSeconds(1f);
+        sc = PhilsNetworksScenario.Instance;
+        var minmusNet = new Network { Name = "zz Minmus", Colour = 5 };
+        foreach (string n in more.Take(5)) minmusNet.Ships.Add(Pid(n));
+        sc.Networks.Add(minmusNet);
+        // Saved, then the Tracking Station loaded again (by way of the Space Center), so RemoteTech registers the new ships
+        // as on any load.
+        GamePersistence.SaveGame("persistent", SaveName, SaveMode.OVERWRITE);
+        HighLogic.LoadScene(GameScenes.SPACECENTER);
+        yield return Arrive(GameScenes.SPACECENTER, 4f);
+        HighLogic.LoadScene(GameScenes.TRACKSTATION);
+        yield return Arrive(GameScenes.TRACKSTATION, 6f);
+        sc = PhilsNetworksScenario.Instance;
+        cam = PlanetariumCamera.fetch;
+        RemoteTechNet.ReadAt = -1f;
+        RemoteTechNet.Refresh();
+        int relays = RemoteTechNet.Nodes.Values.Count(n => n.Relay);
+        W($"Phil-size network: {relays} relays, {RemoteTechNet.Nodes.Count} ships and stations, {RemoteTechNet.Links.Count} links; networks: " +
+          string.Join("; ", sc.Networks.Select(Describe).ToArray()));
+        Check(relays == 19 && sc.Networks.Count == 5, $"a network about Phil's size: {relays} relays (zz Mun Signal III was destroyed above), five networks (Minmus added)");
+        View(kerbin.MapObject, 14000f, 30f, 30f);
+        yield return new WaitForSeconds(2f);
+        yield return Shot("13c-phil-size-network");
+        yield return Frames("Tracking Station, your networks", 10f);
+        float tsSlowest = slowestFrame;
+        int tsReads = Perf.Refresh.Count;
+        sc.Look = false;
+        yield return new WaitForSeconds(1f);
+        yield return Frames("Tracking Station, RemoteTech's own lines (for comparison)", 10f);
+        sc.Look = true;
+        W($"Tracking Station slowest frame: {tsSlowest:0.0} ms with your networks, {slowestFrame:0.0} ms with RemoteTech's lines");
+        Check(tsReads >= 12 && tsReads <= 24, $"the map reads RemoteTech's network about every half second ({tsReads} reads in 10 s)");
+        GamePersistence.SaveGame("persistent", SaveName, SaveMode.OVERWRITE);
+
         // ---- Flight, map view ----
         int idx = HighLogic.CurrentGame.flightState.protoVessels.FindIndex(p => p.vesselName == "zz Cosmographer");
         FlightDriver.StartAndFocusVessel("persistent", idx);
@@ -911,7 +1025,7 @@ public class NetworksCheck : MonoBehaviour
         sc = PhilsNetworksScenario.Instance;
         Guid[] cp = RTApi.GetControlPath(cosmo.id);
         W($"Flight map view, {cosmo.vesselName}: control route " + (cp == null ? "none" : string.Join(" > ", cp.Select(Label).ToArray())) + "; " + Stats());
-        Check(sc != null && sc.Networks.Count == 4 && NetworksPatch.Drawing && RtLines() == 0 && NetworkMap.ShownInside > 0,
+        Check(sc != null && sc.Networks.Count == 5 && NetworksPatch.Drawing && RtLines() == 0 && NetworkMap.ShownInside > 0,
             "flight map view: the save's networks drawn, RemoteTech's lines hidden");
         Check(cp != null && NetworkMap.ShownScience >= 1 && NetworkMap.ShownControl >= 1, "flight map view: the active ship's two routes drawn");
         Check(NetworkMap.Instance?.Button != null, "the Phil's Networks button is on the toolbar in flight map view");
@@ -929,6 +1043,31 @@ public class NetworksCheck : MonoBehaviour
         Check(w != null && w.IsOpen, "map view again: the window comes back");
         NetworkMap.Instance?.Button?.SetFalse(true);
         yield return new WaitForSeconds(0.5f);
+
+        // ---- Speed in flight map view, then the active ship moved as the debug menu's Set Orbit does (Phil's stutter) ----
+        yield return Frames("Flight map view, your networks", 10f);
+        int e2 = NetworksPatch.Errors, skipped2 = RemoteTechNet.Skipped;
+        CelestialBody minmusNow = FlightGlobals.Bodies.First(b => b.bodyName == "Minmus");
+        FlightGlobals.fetch.SetShipOrbit(minmusNow.flightGlobalsIndex, 0.0, minmusNow.Radius + 60000, 0.0, 0.0, 0.0, 0.0, 0.0);
+        W("Set Orbit: zz Cosmographer to a circular orbit 60 km over Minmus (e = 0), in map view");
+        yield return Frames("Flight map view, right after Set Orbit", 10f);
+        Orbit o2 = FlightGlobals.ActiveVessel?.orbit;
+        W($"Now: {FlightGlobals.ActiveVessel?.vesselName} round {o2?.referenceBody?.bodyName}, e {o2?.eccentricity:0.0000}; left out {RemoteTechNet.Skipped - skipped2} times; " +
+          $"map errors {NetworksPatch.Errors - e2}; " + Stats());
+        Check(o2 != null && o2.referenceBody == minmusNow && o2.eccentricity < 0.01, "Set Orbit put the ship in a circular Minmus orbit");
+        Check(NetworksPatch.Errors == e2 && !NetworksPatch.GaveUp && NetworksPatch.Drawing && RtLines() == 0, "through Set Orbit: no map errors, the networks still drawn");
+        Check(Perf.Refresh.Count >= 12 && Perf.Refresh.Count <= 24 && Perf.Draw.Count > 3 * Perf.Refresh.Count && Perf.Paths.Count <= Perf.Refresh.Count + 3,
+            $"after Set Orbit: a read about every half second ({Perf.Refresh.Count}), and the focused ship's routes asked once a read ({Perf.Paths.Count}), not every frame ({Perf.Draw.Count})");
+        Check(Perf.Draw.BytesCount == 0 || Perf.Draw.Bytes / Perf.Draw.BytesCount < 256,
+            $"drawing a frame makes next to no garbage ({(Perf.Draw.BytesCount == 0 ? "not measured" : Perf.Draw.Bytes / Perf.Draw.BytesCount + " bytes a frame")}, {Perf.BytesHow})");
+        yield return Shot("16-after-set-orbit");
+        float flightSlowest = slowestFrame;
+        sc = PhilsNetworksScenario.Instance;
+        sc.Look = false;
+        yield return new WaitForSeconds(1f);
+        yield return Frames("Flight map view, RemoteTech's own lines (for comparison)", 10f);
+        sc.Look = true;
+        W($"Flight map view slowest frame after Set Orbit: {flightSlowest:0.0} ms with your networks, {slowestFrame:0.0} ms with RemoteTech's lines");
         MapView.ExitMapView();
         yield return new WaitForSeconds(1f);
     }
