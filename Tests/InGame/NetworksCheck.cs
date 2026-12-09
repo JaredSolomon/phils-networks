@@ -15,12 +15,14 @@
 //   zz Cosmographer         probe, Kerbin polar 300 km, omni; zz Mun Probe: probe, Mun polar 300 km, omni
 // Checks: patched, and when it would stand aside (DETweaks' own map on, another mod's patch); a save made with
 // DETweaks' Networks map (a DENetworks record) carried over, that record left untouched; the window built once (no
-// rebuild, no move, no resize while nothing changes); no network names on the map (0.1.1); brightness changes the
-// drawn lines and nothing else; the map
-// switch; delete with its confirm; networks made from suggestions, renamed, recoloured, a ship ticked, all through the
-// window's own buttons; one line per pair of networks and each network's own links (worked out here from RemoteTech's
-// links); the focused ship's routes with and without DETweaks' routes; zoomed out; an error puts RemoteTech's lines
-// back; saved and loaded; flight map view. Screenshots of each look.
+// rebuild, no move, no resize while nothing changes); no network names, ship rings or orbit lines on the map (0.1.1,
+// 0.2); the two route rows at the top of the list; a network's brightness changes its own lines only, the line between
+// two networks shading from one's to the other's, without rebuilding the window; the map switch; delete with its
+// confirm; networks made from suggestions, renamed, recoloured, a ship ticked, all through the window's own buttons;
+// one line per pair of networks and each network's own links (worked out here from RemoteTech's links); the focused
+// ship's routes with and without DETweaks' routes, their colour and brightness from their rows; zoomed out; an error
+// puts RemoteTech's lines back; saved and loaded (version 2); a version 1 record (0.1) loaded as it looked; flight map
+// view. Screenshots of each look.
 // Output: <KSP>/NetworksCheck/results.log and *.png. Ends with [NETWORKS-CHECK-DONE] and quits KSP.
 using System;
 using System.Collections;
@@ -116,9 +118,23 @@ public class NetworksCheck : MonoBehaviour
     }
 
     static string Stats() =>
-        $"inside {NetworkMap.ShownInside}/{NetworkMap.PairsInside}, between {NetworkMap.ShownBetween}/{NetworkMap.PairsBetween}, rings {NetworkMap.ShownRings}, " +
-        $"marks {NetworkMap.ShownMarks}, science {NetworkMap.ShownScience}, control {NetworkMap.ShownControl}, network alpha {NetworkMap.ShownNetworkAlpha:0.000}, " +
-        $"big networks {NetworkMap.BigNetworks}, RemoteTech lines {RtLines()}, frames {NetworkMap.Frames}";
+        $"inside {NetworkMap.ShownInside}/{NetworkMap.PairsInside} (alpha by network {string.Join("/", NetworkMap.InsideAlpha.Select(a => a.ToString("0.000")).ToArray())}), " +
+        $"between {NetworkMap.ShownBetween}/{NetworkMap.PairsBetween}, science {NetworkMap.ShownScience} (alpha {NetworkMap.ScienceAlpha:0.00}), " +
+        $"control {NetworkMap.ShownControl} (alpha {NetworkMap.ControlAlpha:0.00}), big networks {NetworkMap.BigNetworks}, RemoteTech lines {RtLines()}, frames {NetworkMap.Frames}";
+
+    static bool Near(float a, float b, float within) => !float.IsNaN(a) && Math.Abs(a - b) <= within;
+    static string Alphas(float[] a) => string.Join("/", a.Select(x => x.ToString("0.000")).ToArray());
+    static string Lines(IEnumerable<NetworkMap.BetweenLine> ls) => string.Join(", ", ls.Select(l => $"{l.GroupA}-{l.GroupB} {l.AlphaA:0.000}/{l.AlphaB:0.000}").ToArray());
+
+    // A line drawn between network g and another: g's end at `ratio` times the other's end if the other is a network
+    // at 100 %, or the same as the other's end if the other is the ground stations (they take g's brightness).
+    static bool EndsRight(NetworkMap.BetweenLine l, int g, float ratio)
+    {
+        bool atA = l.GroupA == g;
+        float mine = atA ? l.AlphaA : l.AlphaB, other = atA ? l.AlphaB : l.AlphaA;
+        int og = atA ? l.GroupB : l.GroupA;
+        return og == RemoteTechNet.Home ? Near(mine, other, 0.001f) : other > 0 && Near(mine / other, ratio, 0.01f);
+    }
 
     // RemoteTech's own line objects right now (NetworkRenderer.mLines).
     static int RtLines()
@@ -409,12 +425,14 @@ public class NetworksCheck : MonoBehaviour
         PhilsNetworksScenario sc = PhilsNetworksScenario.Instance;
         Check(sc != null && NetworkMap.Instance != null, "Tracking Station: the networks (from the save) and the map drawer are there");
         if (sc == null || NetworkMap.Instance == null) yield break;
-        string Describe(Network m) => $"\"{m.Name}\" ({NetworkMap.PaletteNames[m.Colour]}, orbits {m.Orbits}, links {m.Links}, {m.Ships.Count} ships)";
-        W($"Carried over {PhilsNetworksScenario.Imported}: " + string.Join("; ", sc.Networks.Select(Describe).ToArray()) + $"; look {sc.Look}, brightness {sc.Brightness}");
-        Check(PhilsNetworksScenario.Imported == 2 && sc.Networks.Count == 2 && sc.Networks[0].Name == "Old KEO" && sc.Networks[0].Colour == 3 && !sc.Networks[0].Orbits
+        string Describe(Network m) => $"\"{m.Name}\" ({NetworkMap.PaletteNames[m.Colour]}, {m.Brightness}%, links {m.Links}, {m.Ships.Count} ships)";
+        string RoutesNow() => $"science {NetworkMap.RoutePaletteNames[sc.Science.Colour]} {sc.Science.Brightness}%, control {NetworkMap.RoutePaletteNames[sc.Control.Colour]} {sc.Control.Brightness}%";
+        W($"Carried over {PhilsNetworksScenario.Imported}: " + string.Join("; ", sc.Networks.Select(Describe).ToArray()) + $"; look {sc.Look}; {RoutesNow()}");
+        Check(PhilsNetworksScenario.Imported == 2 && sc.Networks.Count == 2 && sc.Networks[0].Name == "Old KEO" && sc.Networks[0].Colour == 3
             && sc.Networks[0].Ships.Count == 4 && sc.Networks[0].Ships.Contains(Pid("zz Signal III")) && sc.Networks[1].Name == "Old Mun" && sc.Networks[1].Colour == 6
-            && sc.Networks[1].Orbits && sc.Networks[1].Ships.Count == 3, "DETweaks' networks carried over: names, colours, orbit lines and ships");
-        Check(sc.Look && sc.Brightness == 100, "the map switch carried over, brightness starts at 100 %");
+            && sc.Networks[1].Ships.Count == 3, "DETweaks' networks carried over: names, colours and ships");
+        Check(sc.Look && sc.Networks.All(m => m.Brightness == 100) && sc.Science.Colour == 0 && sc.Science.Brightness == 100 && sc.Control.Colour == 1 && sc.Control.Brightness == 100,
+            "the map switch carried over; each network starts at 100 %, the routes at 100 % in cyan and coral");
         ConfigNode deNow = HighLogic.CurrentGame.scenarios.FirstOrDefault(p => p.moduleName == "DENetworks")?.GetData();
         Check(deNow != null && deNow.GetValue("allLinks") == "True" && deNow.GetNodes("NETWORK").Length == 2 && deNow.GetNodes("NETWORK")[0].GetValue("name") == "Old KEO"
             && deNow.GetNodes("NETWORK")[0].GetValues("ship").Length == 4 && deNow.GetNodes("NETWORK")[1].GetValues("ship").Length == 3,
@@ -441,8 +459,13 @@ public class NetworksCheck : MonoBehaviour
         View(kerbin.MapObject, 6200f, 28f, 30f);
         yield return new WaitForSeconds(2.5f);
         W("Carried-over networks: " + Stats());
-        Check(NetworksPatch.Drawing && RtLines() == 0 && NetworkMap.ShownInside > 0 && NetworkMap.BigNetworks == 2 && NetworkMap.ShownMarks > 0,
+        Check(NetworksPatch.Drawing && RtLines() == 0 && NetworkMap.ShownInside > 0 && NetworkMap.BigNetworks == 2 && NetworkMap.ShownBetween > 0,
             "the carried-over networks are drawn, RemoteTech's own lines hidden");
+        // 0.2, Phil: no rings round member ships, no network-coloured orbit lines, no Orbit lines setting.
+        string[] ringDrawing = typeof(NetworkMap).GetMembers(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly)
+            .Select(m => m.Name).Where(n => n.Contains("Ring") || n.Contains("Circle") || n.Contains("Strip") || n.Contains("Mark")).ToArray();
+        Check(ringDrawing.Length == 0 && typeof(Network).GetField("Orbits") == null,
+            "no rings round ships and no orbit lines: the map has no ring drawing, a network no Orbit lines setting" + (ringDrawing.Length == 0 ? "" : " (still there: " + string.Join(", ", ringDrawing) + ")"));
         // 0.1.1, Phil: no network names on the map (the window keeps them). The names were drawn by NetworkMap itself
         // (DrawLabels, glyphs from KSP's font); none of that may be left in the installed mod.
         string[] nameDrawing = typeof(NetworkMap).GetMembers(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly)
@@ -459,6 +482,7 @@ public class NetworksCheck : MonoBehaviour
         Check(w.IsOpen && NetworkMap.WindowWanted, "clicking it opens the window");
         W("Window rows: " + string.Join(" | ", w.ShownRows().ToArray()));
         Check(w.ShownRows().Contains("network Old KEO (Green, 4 ships)") && w.ShownRows().Contains("network Old Mun (Blue, 3 ships)"), "the window lists the carried-over networks");
+        Check(w.ShownRows().Take(2).SequenceEqual(new[] { "route Science route (Cyan)", "route Control route (Coral)" }), "above them, the two route rows: Science route, Control route");
         int b0 = NetworksWindow.Builds, f0 = Time.frameCount;
         Vector2 pos0 = w.Root.anchoredPosition, size0 = w.Root.sizeDelta;
         yield return new WaitForSeconds(3f);
@@ -468,28 +492,39 @@ public class NetworksCheck : MonoBehaviour
             "the window stays still while nothing changes: not rebuilt, not moved, not resized (the flicker's cause gone)");
         yield return Shot("2-window");
 
-        // ---- Brightness ----
-        float a100 = NetworkMap.ShownNetworkAlpha;
-        int n100 = NetworkMap.ShownInside + NetworkMap.ShownBetween + NetworkMap.ShownRings + NetworkMap.ShownMarks;
+        // ---- Brightness, per network (0.2): Old KEO's own slider, in its open row ----
+        w.Click("Network0");
+        yield return new WaitForSeconds(0.5f);
+        Check(w.ShownRows().Contains("network Old KEO (Green, 4 ships) open"), "Old KEO's row opens");
+        float[] in100 = (float[])NetworkMap.InsideAlpha.Clone();
+        int n100 = NetworkMap.ShownInside, builds = NetworksWindow.Builds;
         w.SlideBrightness(30);
         yield return new WaitForSeconds(1f);
-        float a30 = NetworkMap.ShownNetworkAlpha;
-        int n30 = NetworkMap.ShownInside + NetworkMap.ShownBetween + NetworkMap.ShownRings + NetworkMap.ShownMarks;
-        W($"Brightness 100 %: {n100} network lines, rings and marks, alpha {a100:0.000}; 30 %: {n30}, alpha {a30:0.000} (x{a30 / Math.Max(a100, 1e-6f):0.000})");
-        Check(sc.Brightness == 30 && n30 == n100 && n100 > 0 && a30 / a100 > 0.28f && a30 / a100 < 0.32f,
-            "LINES 30 %: the same network lines, rings and marks, at 0.3 times the alpha");
-        yield return Shot("3-brightness-30");
+        float[] in30 = (float[])NetworkMap.InsideAlpha.Clone();
+        int n30 = NetworkMap.ShownInside;
+        List<NetworkMap.BetweenLine> keoLines = NetworkMap.BetweenDrawn.Where(l => l.GroupA == 0 || l.GroupB == 0).ToList();
+        W($"Old KEO at 100 %: inside alpha {Alphas(in100)} ({n100} links); at 30 %: {Alphas(in30)} ({n30}); its lines to others: {Lines(keoLines)}; " +
+          $"window builds during the drag {NetworksWindow.Builds - builds}");
+        Check(sc.Networks[0].Brightness == 30 && sc.Networks[1].Brightness == 100, "Old KEO's slider sets Old KEO's brightness only (30 %)");
+        Check(NetworksWindow.Builds == builds, "dragging the slider doesn't rebuild the window");
+        Check(in100.Length == 2 && in30.Length == 2 && n30 == n100 && in100[0] > 0 && in100[1] > 0 && Near(in30[0] / in100[0], 0.3f, 0.02f) && Near(in30[1] / in100[1], 1f, 0.05f),
+            "Old KEO's own links at 0.3 times the alpha, Old Mun's unchanged, the same links drawn");
+        // A line between two networks: each end at its own network's brightness; to the ground stations, KEO's all the way.
+        Check(keoLines.Count > 0 && keoLines.All(l => EndsRight(l, 0, 0.3f)),
+            "Old KEO's lines to the others: its end at 30 %, a line to the ground stations at 30 % all the way");
+        yield return Shot("3-old-keo-at-30");
         w.SlideBrightness(150);
         yield return new WaitForSeconds(1f);
-        float a150 = NetworkMap.ShownNetworkAlpha;
-        W($"Brightness 150 %: alpha {a150:0.000} (x{a150 / Math.Max(a100, 1e-6f):0.000})");
-        // Every line's alpha x 1.5, capped at fully solid: strong lines (marks 0.9, fast dish links) reach the cap, so the
-        // total rises less than 1.5 times (run 2: x1.169, exactly the capped sum).
-        Check(sc.Brightness == 150 && a150 > a100 * 1.05f && a150 <= a100 * 1.5f + 0.01f, "LINES 150 %: brighter, each line at most fully solid");
-        yield return Shot("3b-brightness-150");
+        float[] in150 = (float[])NetworkMap.InsideAlpha.Clone();
+        W($"Old KEO at 150 %: inside alpha {Alphas(in150)}");
+        // Every line's alpha x 1.5, capped at fully solid: fast dish links reach the cap, so the total rises less.
+        Check(sc.Networks[0].Brightness == 150 && in150.Length == 2 && in150[0] > in100[0] * 1.05f && in150[0] <= in100[0] * 1.5f + 0.01f && Near(in150[1] / in100[1], 1f, 0.05f),
+            "150 %: Old KEO brighter, each line at most fully solid; Old Mun unchanged");
         w.SlideBrightness(100);
         yield return new WaitForSeconds(0.5f);
-        Check(sc.Brightness == 100, "back to 100 %");
+        Check(sc.Networks[0].Brightness == 100, "back to 100 %");
+        w.Click("Network0");
+        yield return new WaitForSeconds(0.4f);
 
         // ---- The map switch ----
         Check(w.Click("RemoteTechLines"), "MAP: RemoteTech's lines clicked");
@@ -523,7 +558,7 @@ public class NetworksCheck : MonoBehaviour
         yield return new WaitForSeconds(0.4f);
         w.Click("DeleteYes");
         yield return new WaitForSeconds(2f);
-        Check(sc.Networks.Count == 0 && NetworksPatch.Drawing && RtLines() == 0 && NetworkMap.ShownInside == 0 && NetworkMap.ShownBetween == 0 && NetworkMap.ShownRings == 0,
+        Check(sc.Networks.Count == 0 && NetworksPatch.Drawing && RtLines() == 0 && NetworkMap.ShownInside == 0 && NetworkMap.ShownBetween == 0,
             "no networks: a quiet map, RemoteTech's lines still hidden");
         yield return Shot("6-no-networks");
 
@@ -575,12 +610,15 @@ public class NetworksCheck : MonoBehaviour
             "+ New network, named, its ship ticked: \"Duna Relay\", the next free colour (green), zz Duna Relay in it");
         w.Click("ColourRose");
         yield return new WaitForSeconds(0.4f);
-        w.Click("OrbitLines");
+        w.SlideBrightness(40);
         yield return new WaitForSeconds(0.4f);
-        Check(nDuna != null && nDuna.Colour == 4 && !nDuna.Orbits, "a colour swatch and the Orbit lines box change it (rose, no orbit lines)");
-        w.Click("OrbitLines");
+        w.Click("LinksInside");
         yield return new WaitForSeconds(0.4f);
-        Check(nDuna != null && nDuna.Orbits, "and the box back on");
+        Check(nDuna != null && nDuna.Colour == 4 && nDuna.Brightness == 40 && !nDuna.Links, "a colour swatch, the slider and the Links inside box change it (rose, 40 %, no inside links)");
+        w.Click("LinksInside");
+        yield return new WaitForSeconds(0.4f);
+        Check(nDuna != null && nDuna.Links && sc.Networks.Take(3).All(m => m.Brightness == 100), "and the box back on; the other networks still at 100 %");
+        Check(w.ShownRows().Any(r => r.StartsWith("network Duna Relay (Rose") && r.EndsWith(" open")) && w.Has("LinksInside") && !w.Has("OrbitLines"), "Duna Relay's row open, with no Orbit lines box");
         yield return Shot("7-window-made-networks");
         w.Click("Close");
         yield return new WaitForSeconds(0.5f);
@@ -614,14 +652,14 @@ public class NetworksCheck : MonoBehaviour
             $"each network's own links are drawn: {NetworkMap.PairsInside} (expected {expInside.Count}), {NetworkMap.ShownInside} on screen");
         Check(NetworkMap.PairsBetween == expPairs.Count && NetworkMap.ShownBetween > 0,
             $"one line per pair of linked networks: {NetworkMap.PairsBetween} (expected {expPairs.Count}), {NetworkMap.ShownBetween} on screen");
-        Check(NetworkMap.ShownRings >= 3 && NetworkMap.ShownMarks >= 8, $"orbit rings ({NetworkMap.ShownRings}) and member rings ({NetworkMap.ShownMarks}) drawn");
+        Check(NetworkMap.InsideAlpha.Length == 4 && NetworkMap.InsideAlpha.Take(3).All(a => a > 0), $"KEO, Mun Signal and Link Daddies each draw their own links (alpha {Alphas(NetworkMap.InsideAlpha)})");
         yield return Shot("8-networks-kerbin-and-mun");
         View(kerbin.MapObject, 1900f, 22f, 60f);
         yield return new WaitForSeconds(2f);
         yield return Shot("9-networks-kerbin");
         View(mun.MapObject, 520f, 30f, 200f);
         yield return new WaitForSeconds(2f);
-        Check(NetworkMap.ShownInside > 0 && NetworkMap.ShownMarks >= 3, $"Mun view: the Mun's networks drawn ({NetworkMap.ShownInside} inside links, {NetworkMap.ShownMarks} ship rings)");
+        Check(NetworkMap.ShownInside > 0 && NetworkMap.InsideAlpha.Length == 4 && NetworkMap.InsideAlpha[1] > 0, $"Mun view: the Mun's networks drawn ({NetworkMap.ShownInside} inside links)");
         yield return Shot("10-networks-mun");
 
         // ---- A ship in focus: its two routes, with and without DETweaks' routes ----
@@ -633,7 +671,43 @@ public class NetworksCheck : MonoBehaviour
           "; control route " + (path == null ? "none" : string.Join(" > ", path.Select(Label).ToArray())) + "; " + Stats());
         Check(sci != null && path != null && NetworkMap.ShownScience >= 1 && NetworkMap.ShownScience <= sci.Length && NetworkMap.ShownControl >= 1 && NetworkMap.ShownControl <= path.Length,
             $"with DETweaks' routes: the focused ship's science route ({NetworkMap.ShownScience} of {sci?.Length} hops) and control route ({NetworkMap.ShownControl} of {path?.Length}) are drawn");
+        Check(Near(NetworkMap.ScienceAlpha, 1f, 0.001f) && Near(NetworkMap.ControlAlpha, 0.95f, 0.001f) && NetworkMap.ScienceColour == NetworkMap.RoutePalette[0]
+            && NetworkMap.ControlColour == NetworkMap.RoutePalette[1], "the routes at 100 %, in cyan and coral, as before 0.2");
         yield return Shot("11-focused-ship-routes");
+
+        // ---- The routes' own rows: colour and brightness ----
+        button?.SetTrue(true);
+        yield return new WaitForSeconds(1f);
+        Check(w.Click("ScienceRoute"), "Science route row clicked");
+        yield return new WaitForSeconds(0.4f);
+        Check(w.ShownRows().Contains("route Science route (Cyan) open") && w.HasSlider && !w.Has("Delete") && !w.ShownRows().Any(r => r.StartsWith("  [")),
+            "the Science route row opens: its brightness, no Delete, no ships");
+        w.Click("ColourGold");
+        yield return new WaitForSeconds(0.4f);
+        builds = NetworksWindow.Builds;
+        w.SlideBrightness(50);
+        yield return new WaitForSeconds(0.4f);
+        Check(sc.Science.Colour == 2 && sc.Science.Brightness == 50 && NetworksWindow.Builds == builds, "its colour (gold) and slider (50 %) set it, the slider without a rebuild");
+        w.SlideBrightness(150);
+        yield return new WaitForSeconds(0.4f);
+        Check(sc.Science.Brightness == 100, "a route's slider stops at 100 %");
+        w.SlideBrightness(50);
+        yield return new WaitForSeconds(0.4f);
+        yield return Shot("11c-science-route-open");
+        w.Click("ControlRoute");
+        yield return new WaitForSeconds(0.4f);
+        w.Click("ColourViolet");
+        yield return new WaitForSeconds(0.4f);
+        w.SlideBrightness(40);
+        yield return new WaitForSeconds(1f);
+        W($"Routes set in the window: {RoutesNow()}; drawn science alpha {NetworkMap.ScienceAlpha:0.000}, control alpha {NetworkMap.ControlAlpha:0.000}; rows: " +
+          string.Join(" | ", w.ShownRows().Take(3).ToArray()));
+        Check(w.ShownRows().Contains("route Control route (Violet) open") && !w.ShownRows().Any(r => r.EndsWith(" open") && !r.StartsWith("route Control")),
+            "the Control route row opens, the Science route row closes");
+        Check(sc.Control.Colour == 4 && sc.Control.Brightness == 40 && NetworkMap.ControlColour == NetworkMap.RoutePalette[4] && Near(NetworkMap.ControlAlpha, 0.38f, 0.001f)
+            && NetworkMap.ScienceColour == NetworkMap.RoutePalette[2] && Near(NetworkMap.ScienceAlpha, 0.5f, 0.001f) && NetworkMap.ShownScience >= 1 && NetworkMap.ShownControl >= 1,
+            "the map draws them so: science gold at 50 %, control violet at 40 %");
+        yield return Shot("11d-routes-recoloured");
 
         // DETweaks there but its fastest route switched off (as with FastestRoute.cfg off): RoutesApi.Available() false.
         FieldInfo routeOn = AccessTools.Field(AccessTools.TypeByName("DETweaks.FastestRoute"), "Enabled");
@@ -643,10 +717,12 @@ public class NetworksCheck : MonoBehaviour
         W("DETweaks' fastest route off: " + Stats());
         Check(!Routes.Available && NetworkMap.ShownScience == 0 && NetworkMap.ShownControl >= 1 && !RemoteTechNet.HadSpeeds && RemoteTechNet.Links.All(k => k.Speed < 0),
             "DETweaks' fastest route switched off: no science route, the control route still drawn, links weighted by range to spare");
+        Check(!w.ShownRows().Any(r => r.StartsWith("route Science")) && w.ShownRows().First() == "route Control route (Violet) open", "and no Science route row in the window");
         routeOn.SetValue(null, true);
         RemoteTechNet.ReadAt = -1f;
         yield return new WaitForSeconds(1.5f);
         Check(Routes.Available && RemoteTechNet.HadSpeeds && NetworkMap.ShownScience >= 1, "switched back on: speeds and the science route back");
+        Check(w.ShownRows().First() == "route Science route (Gold)", "and its row, as it was set");
 
         Routes.UseDETweaks = false;
         RemoteTechNet.ReadAt = -1f;
@@ -655,18 +731,24 @@ public class NetworksCheck : MonoBehaviour
         Check(NetworkMap.ShownScience == 0 && NetworkMap.ShownControl >= 1 && !RemoteTechNet.HadSpeeds && RemoteTechNet.Links.All(k => k.Speed < 0),
             "without DETweaks: no science route, the control route still drawn, links weighted by range to spare");
         Check(NetworkMap.ShownInside > 0 || NetworkMap.ShownBetween > 0, "and the networks still drawn");
+        Check(!w.ShownRows().Any(r => r.StartsWith("route Science")), "and no Science route row");
         yield return Shot("11b-without-detweaks");
         Routes.UseDETweaks = true;
         RemoteTechNet.ReadAt = -1f;
+        button?.SetFalse(true);
 
         // ---- Zoomed out to the solar system ----
         CelestialBody sun = Planetarium.fetch.Sun;
         View(sun.MapObject, 2.2e7f, 35f, 0f);
         yield return new WaitForSeconds(2.5f);
         W($"Solar system view (camera distance {cam.Distance:0}, max {cam.maxDistance:0}): " + Stats());
-        Check(NetworkMap.BigNetworks == 0 && NetworkMap.ShownRings == 0 && NetworkMap.ShownInside == 0,
-            "zoomed out to the solar system: every network is too small on screen, so no rings or inside lines");
-        Check(NetworkMap.ShownBetween >= 1, "the long Kerbin-Duna line stays");
+        Check(NetworkMap.BigNetworks == 0 && NetworkMap.ShownInside == 0,
+            "zoomed out to the solar system: every network is too small on screen, so no inside lines");
+        List<NetworkMap.BetweenLine> dunaLines = NetworkMap.BetweenDrawn.Where(l => l.GroupA == 3 || l.GroupB == 3).ToList();
+        W("Lines drawn between networks: " + Lines(NetworkMap.BetweenDrawn));
+        Check(NetworkMap.ShownBetween >= 1 && dunaLines.Count >= 1, "the long Kerbin-Duna line stays");
+        Check(dunaLines.Count >= 1 && dunaLines.All(l => EndsRight(l, 3, 0.4f)) && dunaLines.Any(l => (l.GroupA == 3 ? l.GroupB : l.GroupA) >= 0),
+            "it shades from KEO's 100 % to Duna Relay's 40 %, as its colour shades from gold to rose");
         yield return Shot("12-solar-system");
 
         // ---- An error while drawing ----
@@ -688,9 +770,12 @@ public class NetworksCheck : MonoBehaviour
         Check(NetworksPatch.Drawing && RtLines() == 0 && NetworkMap.ShownInside > 0 && !NetworksPatch.GaveUp, "two seconds later the networks are back");
         Check(ours.Count(l => l.Contains("An error in")) == 1, "the error is logged once, with its stack");
 
-        // ---- Saved and loaded: brightness and window spot kept, a renamed ship stays in, a destroyed one drops out ----
+        // ---- Saved and loaded: brightness, routes and window spot kept, a renamed ship stays in, a destroyed one drops out ----
         button?.SetTrue(true);
         yield return new WaitForSeconds(1f);
+        w.Click("Network0");
+        yield return new WaitForSeconds(0.4f);
+        Check(w.ShownRows().Contains("network KEO (Gold, 4 ships) open"), "KEO's row opens");
         w.SlideBrightness(70);
         yield return new WaitForSeconds(0.5f);
         button?.SetFalse(true);
@@ -698,7 +783,7 @@ public class NetworksCheck : MonoBehaviour
         uint s2Id = s2.persistentId;
         s2.vesselName = "zz Signal Two";
         if (s2.protoVessel != null) s2.protoVessel.vesselName = "zz Signal Two";
-        W("Brightness set to 70 %; renamed zz Signal II to zz Signal Two");
+        W($"KEO set to 70 %; renamed zz Signal II to zz Signal Two; networks {string.Join("; ", sc.Networks.Select(Describe).ToArray())}; {RoutesNow()}");
         GamePersistence.SaveGame("persistent", SaveName, SaveMode.OVERWRITE);
         W("Saved, then left the Tracking Station (as its leave button does)");
         HighLogic.LoadScene(GameScenes.SPACECENTER);
@@ -708,20 +793,31 @@ public class NetworksCheck : MonoBehaviour
         ConfigNode[] scens = file?.GetNode("GAME")?.GetNodes("SCENARIO") ?? new ConfigNode[0];
         ConfigNode scen = scens.FirstOrDefault(n => n.GetValue("name") == "PhilsNetworksScenario");
         ConfigNode deSaved = scens.FirstOrDefault(n => n.GetValue("name") == "DENetworks");
-        string DescribeNode(ConfigNode n) => n.GetValue("name") + " (colour " + n.GetValue("colour") + ", " + n.GetValues("ship").Length + " ships)";
-        W("In the save file: " + (scen == null ? "no PhilsNetworksScenario record" : $"version {scen.GetValue("version")}, look {scen.GetValue("networksLook")}, brightness {scen.GetValue("brightness")}, window {scen.GetValue("windowX")},{scen.GetValue("windowY")}; " +
-            string.Join("; ", scen.GetNodes("NETWORK").Select(DescribeNode).ToArray())));
-        Check(scen != null && scen.GetValue("version") == "1" && scen.GetValue("brightness") == "70" && scen.HasValue("windowX") && !scen.HasValue("allLinks")
-            && scen.GetNodes("NETWORK").Length == 4 && scen.GetNodes("NETWORK")[0].GetValue("name") == "KEO" && scen.GetNodes("NETWORK")[0].GetValues("ship").Contains(s2Id.ToString()),
-            "saved in the save file: version, brightness 70, the window's spot, no All links, four networks, KEO with the renamed ship's persistent id");
+        string DescribeNode(ConfigNode n) => n.GetValue("name") + " (colour " + n.GetValue("colour") + (n.HasValue("brightness") ? ", " + n.GetValue("brightness") + "%" : "") +
+            (n.HasValue("orbitLines") ? ", orbitLines " + n.GetValue("orbitLines") : "") + (n.HasValue("ship") ? ", " + n.GetValues("ship").Length + " ships" : "") + ")";
+        string DescribeRecord(ConfigNode n) => n == null ? "no PhilsNetworksScenario record" :
+            $"version {n.GetValue("version")}, look {n.GetValue("networksLook")}, brightness {n.GetValue("brightness") ?? "(none)"}, window {n.GetValue("windowX")},{n.GetValue("windowY")}; " +
+            string.Join("; ", n.GetNodes("NETWORK").Select(DescribeNode).ToArray()) + "; routes " + string.Join("; ", n.GetNodes("ROUTE").Select(DescribeNode).ToArray());
+        W("In the save file: " + DescribeRecord(scen));
+        ConfigNode[] savedNets = scen?.GetNodes("NETWORK") ?? new ConfigNode[0];
+        ConfigNode Route(ConfigNode n, string name) => n?.GetNodes("ROUTE").FirstOrDefault(r => r.GetValue("name") == name);
+        Check(scen != null && scen.GetValue("version") == "2" && !scen.HasValue("brightness") && scen.HasValue("windowX") && !scen.HasValue("allLinks")
+            && savedNets.Length == 4 && savedNets[0].GetValue("name") == "KEO" && savedNets[0].GetValues("ship").Contains(s2Id.ToString()) && savedNets.All(n => !n.HasValue("orbitLines")),
+            "saved in the save file: version 2, the window's spot, no All links, four networks, KEO with the renamed ship's persistent id, no orbit lines");
+        Check(savedNets.Length == 4 && savedNets[0].GetValue("brightness") == "70" && savedNets[1].GetValue("brightness") == "100" && savedNets[3].GetValue("brightness") == "40"
+            && Route(scen, "Science")?.GetValue("colour") == "2" && Route(scen, "Science")?.GetValue("brightness") == "50"
+            && Route(scen, "Control")?.GetValue("colour") == "4" && Route(scen, "Control")?.GetValue("brightness") == "40",
+            "each network's brightness saved (KEO 70, Mun Signal 100, Duna Relay 40), and both routes' colour and brightness");
         Check(deSaved != null && deSaved.GetNodes("NETWORK").Length == 2 && deSaved.GetNodes("NETWORK")[0].GetValue("name") == "Old KEO" && deSaved.GetValue("allLinks") == "True",
             "DETweaks' old DENetworks record still in the save, unchanged");
         HighLogic.LoadScene(GameScenes.TRACKSTATION);
         yield return Arrive(GameScenes.TRACKSTATION, 6f);
         sc = PhilsNetworksScenario.Instance;
         Check(sc != null && PhilsNetworksScenario.Imported == -1 && sc.Networks.Count == 4 && sc.Networks[0].Name == "KEO" && sc.Networks[0].Ships.Count == 4
-            && sc.Networks[0].Ships.Contains(s2Id) && sc.Networks[2].Name == "Link Daddies" && sc.Networks[3].Colour == 4 && sc.Brightness == 70,
-            "loaded back: names, colours, ships and brightness kept, the renamed ship still in KEO, nothing carried over again");
+            && sc.Networks[0].Ships.Contains(s2Id) && sc.Networks[2].Name == "Link Daddies" && sc.Networks[3].Colour == 4 && PhilsNetworksScenario.LoadedVersion == 2
+            && sc.Networks[0].Brightness == 70 && sc.Networks[1].Brightness == 100 && sc.Networks[3].Brightness == 40
+            && sc.Science.Colour == 2 && sc.Science.Brightness == 50 && sc.Control.Colour == 4 && sc.Control.Brightness == 40,
+            "loaded back: names, colours, brightness, routes and ships kept, the renamed ship still in KEO, nothing carried over again");
         Vessel m3 = Find("zz Mun Signal III");
         uint m3Id = m3.persistentId;
         HighLogic.CurrentGame.flightState.protoVessels.Remove(m3.protoVessel);
@@ -735,7 +831,67 @@ public class NetworksCheck : MonoBehaviour
         yield return new WaitForSeconds(2f);
         W("After the reload: " + Stats());
         Check(NetworksPatch.Drawing && RtLines() == 0 && NetworkMap.ShownInside > 0, "after the reload the networks are drawn");
-        yield return Shot("13-after-reload-70");
+        yield return Shot("13-after-reload");
+
+        // ---- A save from 0.1 (version 1): one brightness for all, an orbitLines setting per network, no routes ----
+        // The record is the one just saved, written back as 0.1 wrote it; then the save is loaded as the main menu does.
+        file = ConfigNode.Load(sfs);
+        gameNode = file.GetNode("GAME");
+        ConfigNode v2 = gameNode.GetNodes("SCENARIO").First(n => n.GetValue("name") == "PhilsNetworksScenario");
+        ConfigNode v1 = new ConfigNode("SCENARIO");
+        foreach (string key in new[] { "name", "scene" }) if (v2.HasValue(key)) v1.AddValue(key, v2.GetValue(key));
+        v1.AddValue("version", "1");
+        v1.AddValue("networksLook", "True");
+        v1.AddValue("brightness", "60");
+        v1.AddValue("windowX", v2.GetValue("windowX"));
+        v1.AddValue("windowY", v2.GetValue("windowY"));
+        bool orbits = false;
+        foreach (ConfigNode n2 in v2.GetNodes("NETWORK"))
+        {
+            ConfigNode n1 = v1.AddNode("NETWORK");
+            n1.AddValue("name", n2.GetValue("name"));
+            n1.AddValue("colour", n2.GetValue("colour"));
+            n1.AddValue("orbitLines", (orbits = !orbits) ? "True" : "False");
+            n1.AddValue("linksInside", n2.GetValue("linksInside"));
+            foreach (string ship in n2.GetValues("ship")) n1.AddValue("ship", ship);
+        }
+        gameNode.RemoveNode(v2);
+        gameNode.AddNode(v1);
+        file.Save(sfs);
+        W("Test only: wrote the record back as 0.1 kept it: " + DescribeRecord(v1));
+        loaded = GamePersistence.LoadGameCfg(file, SaveName, true, false);
+        Check(loaded != null, "the save with a 0.1 record loads");
+        if (loaded == null) yield break;
+        HighLogic.CurrentGame = loaded;
+        GamePersistence.UpdateScenarioModules(loaded);
+        GamePersistence.SaveGame(loaded, "persistent", SaveName, SaveMode.OVERWRITE);
+        GameEvents.onGameStatePostLoad.Fire(file);
+        HighLogic.SaveFolder = SaveName;
+        loaded.startScene = GameScenes.TRACKSTATION;
+        loaded.Start();
+        yield return Arrive(GameScenes.TRACKSTATION, 10f);
+        sc = PhilsNetworksScenario.Instance;
+        W(sc == null ? "No networks after loading the 0.1 record" : $"From the 0.1 record (version {PhilsNetworksScenario.LoadedVersion}): " +
+            string.Join("; ", sc.Networks.Select(Describe).ToArray()) + $"; {RoutesNow()}");
+        Check(sc != null && PhilsNetworksScenario.LoadedVersion == 1 && PhilsNetworksScenario.Imported == -1 && sc.Networks.Count == 4
+            && sc.Networks.Select(m => m.Name).SequenceEqual(new[] { "KEO", "Mun Signal", "Link Daddies", "Duna Relay" }) && sc.Networks[3].Colour == 4 && sc.Networks[0].Ships.Count == 4,
+            "a 0.1 save loads: its networks, colours and ships as they were");
+        Check(sc != null && sc.Networks.All(m => m.Brightness == 60) && sc.Science.Colour == 0 && sc.Science.Brightness == 100 && sc.Control.Colour == 1 && sc.Control.Brightness == 100,
+            "its one brightness (60 %) becomes each network's; the routes start at 100 % in cyan and coral");
+        cam = PlanetariumCamera.fetch;
+        View(kerbin.MapObject, 6200f, 28f, 30f);
+        yield return new WaitForSeconds(2f);
+        W("From the 0.1 record: " + Stats());
+        Check(NetworksPatch.Drawing && RtLines() == 0 && NetworkMap.ShownInside > 0, "and it's drawn");
+        yield return Shot("13b-from-a-0.1-save");
+        GamePersistence.SaveGame("persistent", SaveName, SaveMode.OVERWRITE);
+        file = ConfigNode.Load(sfs);
+        scen = file?.GetNode("GAME")?.GetNodes("SCENARIO").FirstOrDefault(n => n.GetValue("name") == "PhilsNetworksScenario");
+        W("Saved again: " + DescribeRecord(scen));
+        savedNets = scen?.GetNodes("NETWORK") ?? new ConfigNode[0];
+        Check(scen != null && scen.GetValue("version") == "2" && !scen.HasValue("brightness") && savedNets.Length == 4
+            && savedNets.All(n => n.GetValue("brightness") == "60" && !n.HasValue("orbitLines")) && Route(scen, "Science")?.GetValue("colour") == "0" && Route(scen, "Control")?.GetValue("colour") == "1",
+            "saved again as version 2: each network at 60 %, no orbitLines, the routes' own records");
 
         // ---- Flight, map view ----
         int idx = HighLogic.CurrentGame.flightState.protoVessels.FindIndex(p => p.vesselName == "zz Cosmographer");

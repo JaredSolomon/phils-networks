@@ -1,9 +1,10 @@
 // Phil's Networks: the window, opened from its toolbar button in map view and the Tracking Station.
 //
-// From the top: the map switch (your networks, or RemoteTech's own lines), the line brightness, then your networks
-// as rows. Click a row to open it: its name, colour, orbit lines and links inside, and its ships (members first,
-// then relays, then the rest), and Delete. "+ New network" starts one; Suggestions (from the ships marked Relay)
-// makes one in a click.
+// From the top: the map switch (your networks, or RemoteTech's own lines), then the list. The list starts with the
+// focused ship's two routes, Science (only with DETweaks' routes) and Control: always there, each opening to a line
+// on what it is, its colour and its brightness. Then your networks as rows. Click a row to open it: its name, colour,
+// brightness and links inside, and its ships (members first, then relays, then the rest), and Delete. "+ New
+// network" starts one; Suggestions (from the ships marked Relay) makes one in a click.
 //
 // Built from plain Unity UI pieces in the look Phil's mods share (see Look and Ui), once when it opens; the list is
 // rebuilt only when what it shows changes (a network, a ship, a suggestion), never every frame. That's what keeps it
@@ -21,7 +22,7 @@ namespace PhilsNetworks
 {
     public class NetworksWindow
     {
-        const float W = 386, TitleH = 46, HeadH = 90, FootH = 28, RowH = 36, Pad = 6, ScrollW = 10, MaxListH = 560;
+        const float W = 386, TitleH = 46, HeadH = 50, FootH = 28, RowH = 36, Pad = 6, ScrollW = 10, MaxListH = 560;
         const float RowW = W - 2 - ScrollW - 2 * Pad;
         const float Indent = 14, EdX = Pad + Indent, EdX0 = EdX + 14, EdW = RowW - Indent - 14 - 4;
         const string LockId = "PhilsNetworksWindow", TypingLockId = "PhilsNetworksTyping";
@@ -36,8 +37,9 @@ namespace PhilsNetworks
         RectTransform root, listArea, content;
         Text pillText, brightText, footText;
         Btn close, mapNetworks, mapRemoteTech;
-        Slider slider;
+        Slider slider;                  // the open row's brightness, if a row is open
         CanvasGroup sliderLook;
+        Func<int> sliderGet;
         DragMove move;
         InputField nameField;
         Network naming;
@@ -46,7 +48,8 @@ namespace PhilsNetworks
         readonly List<string> rows = new List<string>();
         string shownKey;
         bool uiHidden, locked, typingLocked, confirmDelete, suggestionsOpen;
-        int open = -1;              // the network whose settings are showing
+        int open = -1;              // the row whose settings are showing: a network's index, or one of the routes
+        const int OpenScience = -2, OpenControl = -3;
         float winH, snapAt = -10f;
         List<RemoteTechNet.Node> ships = new List<RemoteTechNet.Node>();
         List<Suggestion> suggestions = new List<Suggestion>();
@@ -101,6 +104,8 @@ namespace PhilsNetworks
             rows.Clear();
             nameField = null;
             naming = null;
+            slider = null;
+            sliderGet = null;
             confirmDelete = false;
             shownKey = null;
         }
@@ -142,12 +147,6 @@ namespace PhilsNetworks
                 .Skin(null, null, Look.Round(Look.Panel3, Look.Line2, 5)).Colors(Look.Ink2, Look.Ink, Look.Ink).WithLabel("Your networks", Look.Body, 13);
             mapRemoteTech = Btn.Make(seg, "RemoteTechLines", 4 + bw + 2, 4, bw, 28, () => SetLook(false))
                 .Skin(null, null, Look.Round(Look.Panel3, Look.Line2, 5)).Colors(Look.Ink2, Look.Ink, Look.Ink).WithLabel("RemoteTech's lines", Look.Body, 13);
-
-            // LINES: the network lines' brightness, 20 to 150 %.
-            y += 40;
-            Ui.Label(Ui.Node(root, "LinesLabel").At(14, y, 44, 40), "LINES", Look.Body, 11, Look.Ink3);
-            BuildSlider(sc, Ui.Node(root, "Brightness").At(68, y + 6, W - 14 - 46 - 10 - 68, 28));
-            brightText = Ui.Label(Ui.Node(root, "BrightnessValue").At(W - 14 - 46, y, 46, 40), "", Look.Display, 15, Look.Ink2, TextAnchor.MiddleRight);
             Ui.Solid(Ui.Node(root, "HeadLine").At(1, TitleH + HeadH - 1, W - 2, 1), Look.Line);
 
             BuildList();
@@ -160,7 +159,8 @@ namespace PhilsNetworks
             if (uiHidden) root.gameObject.SetActive(false);
         }
 
-        void BuildSlider(PhilsNetworksScenario sc, RectTransform area)
+        // A brightness slider in steps of 10 %, from min to max %.
+        void BuildSlider(RectTransform area, int min, int max, Func<int> get, Action<int> set)
         {
             Ui.Solid(area, Color.clear, raycast: true);     // a click anywhere on it moves the knob there
             sliderLook = area.gameObject.AddComponent<CanvasGroup>();
@@ -204,14 +204,11 @@ namespace PhilsNetworks
             slider.targetGraphic = ring;
             slider.direction = Slider.Direction.LeftToRight;
             slider.wholeNumbers = true;
-            slider.minValue = PhilsNetworksScenario.MinBrightness / 10;
-            slider.maxValue = PhilsNetworksScenario.MaxBrightness / 10;
-            slider.value = Mathf.Round(sc.Brightness / 10f);
-            slider.onValueChanged.AddListener(v =>
-            {
-                PhilsNetworksScenario s = PhilsNetworksScenario.Instance;
-                if (s != null) s.Brightness = Mathf.RoundToInt(v) * 10;
-            });
+            slider.minValue = min / 10;
+            slider.maxValue = max / 10;
+            slider.value = Mathf.Round(get() / 10f);
+            slider.onValueChanged.AddListener(v => set(Mathf.RoundToInt(v) * 10));
+            sliderGet = get;
         }
 
         void BuildList()
@@ -304,7 +301,7 @@ namespace PhilsNetworks
                     snapAt = now;
                     Snapshot(sc);
                 }
-                if (open >= sc.Networks.Count) open = -1;
+                if (open >= sc.Networks.Count || open == OpenScience && !Routes.Available) open = -1;
                 typing = nameField != null && nameField.isFocused;
                 string key = Key(sc);
                 if (key != shownKey && !typing && !move.Dragging)
@@ -319,11 +316,14 @@ namespace PhilsNetworks
                 mapRemoteTech.On = !sc.Look;
                 mapNetworks.Refresh();
                 mapRemoteTech.Refresh();
-                slider.interactable = sc.Look;
-                sliderLook.alpha = sc.Look ? 1f : 0.35f;
-                float v = Mathf.Round(sc.Brightness / 10f);
-                if (slider.value != v) slider.SetValueWithoutNotify(v);
-                Set(brightText, sc.Brightness + "%");
+                if (slider != null && sliderGet != null)
+                {
+                    slider.interactable = sc.Look;
+                    sliderLook.alpha = sc.Look ? 1f : 0.35f;
+                    float v = Mathf.Round(sliderGet() / 10f);
+                    if (slider.value != v) slider.SetValueWithoutNotify(v);
+                    Set(brightText, sliderGet() + "%");
+                }
                 Set(pillText, sc.Networks.Count + (sc.Networks.Count == 1 ? " network" : " networks"));
                 bool failed = NetworksPatch.GaveUp;
                 Set(footText, failed ? "Drawing failed this session: RemoteTech's own lines are back" : Footer);
@@ -362,10 +362,12 @@ namespace PhilsNetworks
 
         string Key(PhilsNetworksScenario sc)
         {
-            var sb = new StringBuilder().Append(open).Append(confirmDelete ? "!" : "").Append(suggestionsOpen ? "s" : "");
+            // Brightness isn't in it: the open row's slider follows it in place, so dragging never rebuilds the list.
+            var sb = new StringBuilder().Append(open).Append(confirmDelete ? "!" : "").Append(suggestionsOpen ? "s" : "")
+                .Append(Routes.Available ? "S" : "-").Append(sc.Science.Colour).Append('/').Append(sc.Control.Colour);
             foreach (Network m in sc.Networks)
             {
-                sb.Append('|').Append(m.Name).Append('/').Append(m.Colour).Append(m.Orbits ? 'o' : '-').Append(m.Links ? 'l' : '-');
+                sb.Append('|').Append(m.Name).Append('/').Append(m.Colour).Append(m.Links ? 'l' : '-');
                 foreach (uint id in m.Ships) sb.Append(',').Append(id);
             }
             sb.Append("#");
@@ -385,8 +387,15 @@ namespace PhilsNetworks
             rows.Clear();
             nameField = null;
             naming = null;
+            slider = null;
+            sliderGet = null;
 
-            float y = Pad;
+            // The focused ship's routes, always there: Science only while DETweaks gives its routes.
+            float y = Section("RoutesLabel", Pad, "ROUTES  ·  the ship in focus", false);
+            if (Routes.Available) y = RouteRow(sc.Science, OpenScience, "Science route", false, y);
+            y = RouteRow(sc.Control, OpenControl, "Control route", true, y);
+
+            y = Section("NetworksLabel", y + 4, "YOUR NETWORKS", true);
             for (int i = 0; i < sc.Networks.Count; i++)
             {
                 Network m = sc.Networks[i];
@@ -439,7 +448,82 @@ namespace PhilsNetworks
             root.anchoredPosition = Clamped(root.anchoredPosition);
         }
 
-        // Under the open network's row: name, colour, orbit lines and links inside, its ships, delete.
+        // A heading in the list, with a line above it unless it's the first.
+        float Section(string name, float y, string text, bool line)
+        {
+            if (line)
+            {
+                Ui.Solid(Ui.Node(content, name + "Line").At(Pad, y, RowW, 1), Look.Line);
+                y += 4;
+            }
+            Ui.Label(Ui.Node(content, name).At(Pad + 10, y + 2, RowW - 20, 20), text, Look.Body, 11, Look.Ink3);
+            return y + 24;
+        }
+
+        // One of the focused ship's routes, as a row like a network's: its line (solid or dashed) in its colour.
+        float RouteRow(RouteLook look, int id, string title, bool dashed, float y)
+        {
+            bool on = open == id;
+            Btn row = Btn.Make(content, look.Name + "Route", Pad, y, RowW, RowH, () =>
+            {
+                CommitName();
+                open = open == id ? -1 : id;
+                confirmDelete = false;
+            }).Skin(null, Look.Round(Look.Panel3, Look.Panel3, 7), Look.Round(Look.Panel2, Look.Line2, 7));
+            row.On = on;
+            buttons.Add(row);
+            Color c = NetworkMap.RoutePalette[look.Colour];
+            if (dashed)
+                for (int d = 0; d < 3; d++) Ui.Solid(Ui.Node(row.Rt, "Dash" + d).At(8 + d * 7, 16, 4, 4), c);
+            else Ui.Box(Ui.Node(row.Rt, "Line").At(8, 16, 18, 4), Look.Round(c, c, 2));
+            Ui.Label(Ui.Node(row.Rt, "Name").At(32, 0, RowW - 32 - 40, RowH), title, Look.Display, 16, Look.Ink);
+            Ui.Picture(Ui.Node(row.Rt, "Chevron").At(RowW - 24, 13, 10, 10), on ? Look.ChevronDown : Look.ChevronRight, Look.Ink2);
+            rows.Add($"route {title} ({NetworkMap.RoutePaletteNames[look.Colour]}){(on ? " open" : "")}");
+            y += RowH;
+            if (!on) return y;
+
+            // Opened: what the line is, its colour and its brightness (20 to 100 %: at 100 % it's already fully solid).
+            float top = y + 4;
+            y = top;
+            string says = dashed ? "Dashed line: the way RemoteTech sends this ship your commands."
+                                 : "Solid line: the fastest way home for this ship's science (from DETweaks).";
+            Text note = Ui.Label(Ui.Node(content, "RouteNote").At(EdX0, y + 6, EdW, 10), says, Look.Body, 12, Look.Ink2, TextAnchor.UpperLeft);
+            y += 6 + Fit(note) + 2;
+            Small("ColourLabel", y, "COLOUR");
+            y += 26;
+            y = Swatches(NetworkMap.RoutePalette, NetworkMap.RoutePaletteNames, look.Colour, pick => look.Colour = pick, y);
+            y = BrightnessRow(y, PhilsNetworksScenario.MaxRouteBrightness, () => look.Brightness, v => look.Brightness = v);
+            Ui.Solid(Ui.Node(content, "EditLine").At(EdX, top, 2, y - top), Look.Line);
+            return y + 12;
+        }
+
+        // A row of colour swatches, the chosen one ringed.
+        float Swatches(Color[] palette, string[] names, int chosen, Action<int> pick, float y)
+        {
+            for (int c = 0; c < palette.Length; c++)
+            {
+                int p = c;
+                float x = EdX0 + c * 32;
+                if (c == chosen) Ui.Picture(Ui.Node(content, "Chosen").At(x, y, 32, 32), Look.Halo, Look.Ink);
+                Btn sw = Btn.Make(content, "Colour" + names[c], x + 4, y + 4, 24, 24, () => { CommitName(); pick(p); })
+                    .Skin(null, null);
+                Ui.Picture(Ui.Node(sw.Rt, "Swatch").Stretch(), Look.Disc, palette[c]);
+                buttons.Add(sw);
+            }
+            return y + 32 + 6;
+        }
+
+        // BRIGHTNESS: the open row's slider, from 20 % to max, and its value.
+        float BrightnessRow(float y, int max, Func<int> get, Action<int> set)
+        {
+            Small("BrightnessLabel", y, "BRIGHTNESS");
+            y += 22;
+            BuildSlider(Ui.Node(content, "Brightness").At(EdX0, y + 6, EdW - 46 - 10, 28), PhilsNetworksScenario.MinBrightness, max, get, set);
+            brightText = Ui.Label(Ui.Node(content, "BrightnessValue").At(EdX0 + EdW - 46, y, 46, 40), get() + "%", Look.Display, 15, Look.Ink2, TextAnchor.MiddleRight);
+            return y + 40;
+        }
+
+        // Under the open network's row: name, colour, brightness, links inside, its ships, delete.
         float Editor(PhilsNetworksScenario sc, Network m, float y)
         {
             float top = y + 4;
@@ -452,20 +536,10 @@ namespace PhilsNetworks
 
             Small("ColourLabel", y, "COLOUR");
             y += 26;
-            for (int c = 0; c < NetworkMap.Palette.Length; c++)
-            {
-                int pick = c;
-                float x = EdX0 + c * 32;
-                if (c == m.Colour) Ui.Picture(Ui.Node(content, "Chosen").At(x, y, 32, 32), Look.Halo, Look.Ink);
-                Btn sw = Btn.Make(content, "Colour" + NetworkMap.PaletteNames[c], x + 4, y + 4, 24, 24, () => { CommitName(); m.Colour = pick; })
-                    .Skin(null, null);
-                Ui.Picture(Ui.Node(sw.Rt, "Swatch").Stretch(), Look.Disc, NetworkMap.Palette[c]);
-                buttons.Add(sw);
-            }
-            y += 32 + 6;
+            y = Swatches(NetworkMap.Palette, NetworkMap.PaletteNames, m.Colour, pick => m.Colour = pick, y);
+            y = BrightnessRow(y, PhilsNetworksScenario.MaxBrightness, () => m.Brightness, v => m.Brightness = v);
 
-            Check("OrbitLines", EdX0, y, 140, 30, "Orbit lines", m.Orbits, on => m.Orbits = on);
-            Check("LinksInside", EdX0 + 150, y, 140, 30, "Links inside", m.Links, on => m.Links = on);
+            Check("LinksInside", EdX0, y, 140, 30, "Links inside", m.Links, on => m.Links = on);
             y += 30;
 
             Small("ShipsLabel", y, "SHIPS");
@@ -693,6 +767,12 @@ namespace PhilsNetworks
 
         // The list as shown: each network (name, colour, ships, open), the open one's ships, the suggestions.
         public List<string> ShownRows() => new List<string>(rows);
+
+        // Whether the window shows a button of that name, without pressing it.
+        public bool Has(string name) => root != null && root.GetComponentsInChildren<Button>(true).Any(b => b.name == name);
+
+        // Whether the open row shows a brightness slider.
+        public bool HasSlider => slider != null;
 
         // Clicks a button in the window by its name, as a player would. False if there's none.
         public bool Click(string name)

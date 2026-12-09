@@ -36,9 +36,9 @@ using HarmonyLib;
 using UnityEngine;
 
 [assembly: KSPAssembly("PhilsNetworks", 0, 1)]
-[assembly: AssemblyVersion("0.1.1.0")]
-[assembly: AssemblyFileVersion("0.1.1.0")]
-[assembly: AssemblyInformationalVersion("0.1.1")]
+[assembly: AssemblyVersion("0.2.0.0")]
+[assembly: AssemblyFileVersion("0.2.0.0")]
+[assembly: AssemblyInformationalVersion("0.2.0")]
 [assembly: AssemblyTitle("Phil's Networks")]
 
 namespace PhilsNetworks

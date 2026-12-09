@@ -10,23 +10,26 @@ players: the map view and the Tracking Station show your relay networks instead
 of a tangle of identical link lines. It's one of Phil's mods, alongside Phil's
 Part Hider and Phil's Toolbar Sorter, and shares their look.
 
-- **Your networks:** group your relays into networks, each with a name and a
-  colour. A network's own links and its ships' orbits are drawn in its colour,
-  and a ring in its colour marks each of its ships. The names stay in the
-  window, off the map.
+- **Your networks:** group your relays into networks, each with a name, a
+  colour and a brightness. A network's own links are drawn in its colour, at
+  its brightness. The names stay in the window, off the map, and nothing is
+  drawn round ships or along orbits: KSP's own icons and orbit lines do that.
 - **One line between networks:** two networks (or a network and the ground
   stations) are joined by one line, their strongest link right now, shaded from
-  one network's colour to the other's.
+  one network's colour and brightness to the other's.
 - **The ship in focus:** its control route (coral, dashed, RemoteTech's own) and,
-  with the Definitive Edition pack's DETweaks, its science route home (cyan).
+  with the Definitive Edition pack's DETweaks, its science route home (cyan,
+  solid). Each route has its own colour and brightness.
 - **Quiet when zoomed out:** a network smaller than a thumbnail on screen draws
   nothing, so the solar system view keeps only the long links.
 - **The window:** the mod's toolbar button (an orange relay ring, with the small
   rocket P all of Phil's mods carry) in map view and the Tracking Station opens
-  it. **Map** switches between your networks and RemoteTech's own lines. **Lines**
-  sets the network lines' brightness, 20 to 150 %. Below, your networks: click
-  one to name it, pick its colour, choose whether its orbit lines and inside
-  links show, and tick its ships. **+ New network** starts one; **Suggestions**
+  it. **Map** switches between your networks and RemoteTech's own lines. The
+  list starts with the two routes, **Science route** and **Control route**:
+  always there, each opening to its colour and brightness (20 to 100 %; at 100 %
+  they're already fully solid). Below, your networks: click one to name it,
+  pick its colour and brightness (20 to 150 %), choose whether its inside links
+  show, and tick its ships. **+ New network** starts one; **Suggestions**
   offers networks from the ships marked Relay (dishes aimed at each other, a
   shared orbit, a shared name) in one click.
 
@@ -41,7 +44,11 @@ Things to know:
   buttons) are untouched. Its line buttons have nothing to show while this
   draws; the cone button still works.
 - Without DETweaks, the line between two networks is the link with the most
-  range to spare, and the focused ship shows only its control route.
+  range to spare, and the focused ship shows only its control route (the
+  Science route row isn't in the list then).
+- A save from Phil's Networks 0.1 looks the same on first load: its one
+  brightness becomes each network's, and the routes start at 100 % in cyan and
+  coral.
 
 ## Install
 
@@ -80,20 +87,29 @@ RemoteTech isn't found (or has changed), nothing is patched.
 SCENARIO
 {
 	name = PhilsNetworksScenario
-	version = 1
+	version = 2
 	networksLook = True        (False: RemoteTech's own lines, in this save)
-	brightness = 100           (the network lines, in %: 20 to 150)
 	windowX = ..  windowY = .. (where the window was left)
 	NETWORK
 	{
 		name = KEO
 		colour = 0             (Gold, Silver, Violet, Green, Rose, Orange, Blue)
-		orbitLines = True
+		brightness = 100       (its lines, in %: 20 to 150)
 		linksInside = True
 		ship = <persistent id>
 	}
+	ROUTE
+	{
+		name = Science         (or Control)
+		colour = 0             (Cyan, Coral, then the network colours)
+		brightness = 100       (in %: 20 to 100)
+	}
 }
 ```
+
+Version 1 (0.1) had one `brightness` for all networks and an `orbitLines`
+setting per network: the brightness is copied into each network and
+`orbitLines` is ignored.
 
 ## Building
 

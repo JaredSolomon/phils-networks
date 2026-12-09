@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.0 (not released)
+
+- The rings round member ships and the network-coloured orbit lines are gone
+  (with the **Orbit lines** tick box): KSP's own icons and orbit lines already
+  show them.
+- The focused ship's routes get rows of their own at the top of the list,
+  **Science route** and **Control route**: always there, each with its colour
+  (nine) and brightness (20 to 100 %).
+- The **Lines** slider is gone: each network has its own brightness, 20 to
+  150 %. The line between two networks shades from one's brightness to the
+  other's, as its colour already did.
+- Saves from 0.1 look the same on first load: their brightness goes to every
+  network, and the routes start at 100 % in cyan and coral.
+
 ## 0.1.1 (not released)
 
 - Network names are no longer drawn on the map; they stay in the window.

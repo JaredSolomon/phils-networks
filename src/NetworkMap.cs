@@ -5,6 +5,10 @@
 // and buttons, in screen pixels: their width doesn't change as you zoom. Each line is cut into short pieces and a
 // piece is left out where a planet or moon stands between it and the camera. Zoomed far out, a network smaller than a
 // thumbnail on screen draws nothing, so the solar system view keeps only the long links.
+//
+// Each network's lines are drawn at its own brightness; the line between two networks shades from one network's
+// colour and brightness to the other's. The focused ship's two routes have their own colour and brightness. Nothing is
+// drawn round ships or along orbits: KSP's own icons and orbit lines do that.
 
 using System;
 using System.Collections.Generic;
@@ -28,16 +32,28 @@ namespace PhilsNetworks
             C(255, 196, 92), C(222, 230, 244), C(185, 156, 255), C(120, 220, 150), C(255, 128, 176), C(255, 160, 80), C(130, 180, 255)
         };
         public static readonly string[] PaletteNames = { "Gold", "Silver", "Violet", "Green", "Rose", "Orange", "Blue" };
-        static readonly Color HomeColour = C(240, 244, 250), Science = C(79, 208, 255), Control = C(255, 138, 107);
+        // Route colours: Cyan (the science route's own), Coral (the control route's own), then the network colours.
+        public static readonly Color[] RoutePalette =
+        {
+            C(79, 208, 255), C(255, 138, 107),
+            C(255, 196, 92), C(222, 230, 244), C(185, 156, 255), C(120, 220, 150), C(255, 128, 176), C(255, 160, 80), C(130, 180, 255)
+        };
+        public static readonly string[] RoutePaletteNames = { "Cyan", "Coral", "Gold", "Silver", "Violet", "Green", "Rose", "Orange", "Blue" };
+        static readonly Color HomeColour = C(240, 244, 250);
         static Color C(int r, int g, int b) => new Color(r / 255f, g / 255f, b / 255f, 1f);
 
         public static NetworkMap Instance;
         static bool toldStoodAside;
 
-        // What the last frame drew, for the in-game check. ShownNetworkAlpha: the alpha of every network line, ring
-        // and ship mark drawn (the parts the brightness setting changes), added up.
-        public static int Frames, ShownInside, ShownBetween, ShownRings, ShownScience, ShownControl, ShownMarks, PairsInside, PairsBetween, BigNetworks;
-        public static float ShownNetworkAlpha;
+        // What the last frame drew, for the in-game check. InsideAlpha: per network, the alpha of its own links drawn,
+        // added up. BetweenDrawn: each line drawn between two networks (or a network and the ground stations), with
+        // the alpha at each end. ScienceAlpha/ControlAlpha and the colours: how the routes were drawn.
+        public static int Frames, ShownInside, ShownBetween, ShownScience, ShownControl, PairsInside, PairsBetween, BigNetworks;
+        public static float[] InsideAlpha = new float[0];
+        public struct BetweenLine { public int GroupA, GroupB; public float AlphaA, AlphaB; }
+        public static readonly List<BetweenLine> BetweenDrawn = new List<BetweenLine>();
+        public static float ScienceAlpha, ControlAlpha;
+        public static Color ScienceColour, ControlColour;
 
         static Material material;
         NetworksWindow window;
@@ -131,7 +147,6 @@ namespace PhilsNetworks
         Camera cam;
         Vector3d camPos;
         float px;                       // line width scale: a mockup pixel on this screen
-        float bright;                   // the brightness setting, 0.2 to 1.5
         readonly List<CelestialBody> bodies = new List<CelestialBody>();
         bool glOpen;
 
@@ -149,8 +164,8 @@ namespace PhilsNetworks
             }
         }
 
-        // A network line's alpha at this brightness (at most fully solid).
-        float Lit(float alpha) => Mathf.Min(1f, alpha * bright);
+        // A line's alpha at a brightness in % (at most fully solid).
+        static float Lit(float alpha, int percent) => Mathf.Min(1f, alpha * percent / 100f);
 
         void Draw(Camera c)
         {
@@ -160,7 +175,6 @@ namespace PhilsNetworks
             cam = c;
             camPos = ScaledSpace.ScaledToLocalSpace(cam.transform.position);
             px = Mathf.Max(1f, Screen.height / 720f);
-            bright = Mathf.Clamp(sc.Brightness, PhilsNetworksScenario.MinBrightness, PhilsNetworksScenario.MaxBrightness) / 100f;
             bodies.Clear();
             if (FlightGlobals.Bodies != null) bodies.AddRange(FlightGlobals.Bodies);
 
@@ -178,7 +192,7 @@ namespace PhilsNetworks
 
             // How big each network is on screen: too small (zoomed far out) and it draws nothing.
             var big = new bool[sc.Networks.Count];
-            for (int i = 0; i < sc.Networks.Count; i++) big[i] = Extent(sc.Networks[i], i) >= 14f * px;
+            for (int i = 0; i < sc.Networks.Count; i++) big[i] = Extent(i) >= 14f * px;
 
             // The ship in focus and its two routes.
             Vessel focus = PlanetariumCamera.fetch != null && PlanetariumCamera.fetch.target != null ? PlanetariumCamera.fetch.target.vessel : null;
@@ -212,8 +226,10 @@ namespace PhilsNetworks
             }
 
             Frames++;
-            ShownInside = ShownBetween = ShownRings = ShownScience = ShownControl = ShownMarks = 0;
-            ShownNetworkAlpha = 0f;
+            ShownInside = ShownBetween = ShownScience = ShownControl = 0;
+            if (InsideAlpha.Length != sc.Networks.Count) InsideAlpha = new float[sc.Networks.Count];
+            for (int i = 0; i < InsideAlpha.Length; i++) InsideAlpha[i] = 0f;
+            BetweenDrawn.Clear();
             PairsInside = inside.Count;
             PairsBetween = between.Count;
             BigNetworks = 0;
@@ -225,50 +241,40 @@ namespace PhilsNetworks
             GL.Begin(GL.QUADS);
             glOpen = true;
 
-            // Orbit rings, one per orbit (ships sharing an orbit share a ring).
-            float ringAlpha = Lit(0.42f);
-            for (int i = 0; i < sc.Networks.Count; i++)
-            {
-                Network m = sc.Networks[i];
-                if (!m.Orbits || !big[i]) continue;
-                var seen = new HashSet<string>();
-                foreach (RemoteTechNet.Node n in RemoteTechNet.Nodes.Values)
-                {
-                    if (n.Group != i || !n.Visible || n.Vessel == null || n.Vessel.LandedOrSplashed) continue;
-                    Orbit o = n.Vessel.orbit;
-                    if (o == null || o.referenceBody == null || o.eccentricity >= 1.0 || !seen.Add(RingKey(o))) continue;
-                    if (Ring(o, Palette[m.Colour], ringAlpha, 1.2f)) { ShownRings++; ShownNetworkAlpha += ringAlpha; }
-                }
-            }
-
+            // Each network's own links, at its brightness.
             foreach (RemoteTechNet.Link k in inside)
             {
                 if (onRoute.Contains(k)) continue;
-                float t = (float)k.Weight, a = Lit(0.5f + 0.45f * t);
-                Color col = Palette[sc.Networks[k.A.Group].Colour];
-                if (Line(k.A.Pos, k.B.Pos, col, col, a, 0.9f + 1.3f * t, 0.3f, 3.2f)) { ShownInside++; ShownNetworkAlpha += a; }
+                Network m = sc.Networks[k.A.Group];
+                float t = (float)k.Weight, a = Lit(0.5f + 0.45f * t, m.Brightness);
+                Color col = Palette[m.Colour];
+                if (Line(k.A.Pos, k.B.Pos, col, col, a, a, 0.9f + 1.3f * t, 0.3f, 3.2f)) { ShownInside++; InsideAlpha[k.A.Group] += a; }
             }
+            // Between two networks: each end at its own network's colour and brightness. Ground stations have neither
+            // setting, so a line to them takes its network's brightness all the way.
             foreach (RemoteTechNet.Link k in between.Values)
             {
                 if (onRoute.Contains(k)) continue;
                 if (k.A.Screen.z > 0f && k.B.Screen.z > 0f && ((Vector2)k.A.Screen - (Vector2)k.B.Screen).magnitude < 4f * px) continue;
-                float t = (float)k.Weight, a = Lit(0.3f + 0.6f * t);
-                if (Line(k.A.Pos, k.B.Pos, GroupColour(sc, k.A.Group), GroupColour(sc, k.B.Group), a, 1.1f + 1.5f * t, 0.25f, 3f)) { ShownBetween++; ShownNetworkAlpha += a; }
+                int ga = k.A.Group, gb = k.B.Group;
+                int ba = ga >= 0 ? sc.Networks[ga].Brightness : sc.Networks[gb].Brightness;
+                int bb = gb >= 0 ? sc.Networks[gb].Brightness : ba;
+                float t = (float)k.Weight, a = 0.3f + 0.6f * t, aa = Lit(a, ba), ab = Lit(a, bb);
+                if (Line(k.A.Pos, k.B.Pos, GroupColour(sc, ga), GroupColour(sc, gb), aa, ab, 1.1f + 1.5f * t, 0.25f, 3f))
+                {
+                    ShownBetween++;
+                    BetweenDrawn.Add(new BetweenLine { GroupA = ga, GroupB = gb, AlphaA = aa, AlphaB = ab });
+                }
             }
+            // The focused ship's routes: control dashed, science solid with a glow, each in its own colour and brightness.
+            ControlColour = RoutePalette[sc.Control.Colour];
+            ControlAlpha = Lit(0.95f, sc.Control.Brightness);
             foreach (KeyValuePair<RemoteTechNet.Node, RemoteTechNet.Node> h in control)
-                if (Line(h.Key.Pos, h.Value.Pos, Control, Control, 0.95f, 2f, 0f, 0f, 7f, 6f)) ShownControl++;
+                if (Line(h.Key.Pos, h.Value.Pos, ControlColour, ControlColour, ControlAlpha, ControlAlpha, 2f, 0f, 0f, 7f, 6f)) ShownControl++;
+            ScienceColour = RoutePalette[sc.Science.Colour];
+            ScienceAlpha = Lit(1f, sc.Science.Brightness);
             foreach (KeyValuePair<RemoteTechNet.Node, RemoteTechNet.Node> h in science)
-                if (Line(h.Key.Pos, h.Value.Pos, Science, Science, 1f, 2.8f, 0.22f, 3f)) ShownScience++;
-
-            // A ring in its network's colour round each member ship (KSP's own icon sits inside it).
-            float ui = Mathf.Max(0.5f, GameSettings.UI_SCALE), markAlpha = Lit(0.9f);
-            foreach (RemoteTechNet.Node n in RemoteTechNet.Nodes.Values)
-            {
-                if (n.Group < 0 || !n.Shown || !big[n.Group]) continue;
-                Circle(n.Screen, 12f * ui, 1.6f * px * 0.75f, Palette[sc.Networks[n.Group].Colour], markAlpha);
-                ShownMarks++;
-                ShownNetworkAlpha += markAlpha;
-            }
+                if (Line(h.Key.Pos, h.Value.Pos, ScienceColour, ScienceColour, ScienceAlpha, ScienceAlpha, 2.8f, 0.22f, 3f)) ShownScience++;
 
             GL.End();
             GL.PopMatrix();
@@ -303,30 +309,14 @@ namespace PhilsNetworks
 
         static Color GroupColour(PhilsNetworksScenario sc, int g) => g >= 0 ? Palette[sc.Networks[g].Colour] : HomeColour;
 
-        // Ships in one orbit share a ring: the same planet, size, tilt and (for a tilted orbit) the same heading.
-        static string RingKey(Orbit o)
-        {
-            bool flat = o.inclination < 1.0 || o.inclination > 179.0;
-            return o.referenceBody.bodyName + "|" + Math.Round(o.semiMajorAxis / 20000.0) + "|" + Math.Round(o.inclination) + "|" +
-                (flat ? "-" : Math.Round(o.LAN).ToString()) + "|" + Math.Round(o.eccentricity * 50.0);
-        }
-
-        // A network's size on screen: its ships and four points of each of their orbits.
-        float Extent(Network m, int i)
+        // A network's size on screen: how far apart its ships are.
+        static float Extent(int i)
         {
             float x0 = float.MaxValue, y0 = float.MaxValue, x1 = float.MinValue, y1 = float.MinValue;
-            void Add(Vector3 s)
-            {
-                if (s.z <= 0f) return;
-                x0 = Mathf.Min(x0, s.x); x1 = Mathf.Max(x1, s.x); y0 = Mathf.Min(y0, s.y); y1 = Mathf.Max(y1, s.y);
-            }
             foreach (RemoteTechNet.Node n in RemoteTechNet.Nodes.Values)
             {
-                if (n.Group != i || n.Vessel == null) continue;
-                Add(n.Screen);
-                Orbit o = n.Vessel.orbit;
-                if (!m.Orbits || n.Vessel.LandedOrSplashed || o == null || o.referenceBody == null || o.eccentricity >= 1.0) continue;
-                for (int q = 0; q < 4; q++) Add(Project(o.getPositionFromTrueAnomaly(q * Math.PI / 2.0)));
+                if (n.Group != i || n.Vessel == null || n.Screen.z <= 0f) continue;
+                x0 = Mathf.Min(x0, n.Screen.x); x1 = Mathf.Max(x1, n.Screen.x); y0 = Mathf.Min(y0, n.Screen.y); y1 = Mathf.Max(y1, n.Screen.y);
             }
             return x1 < x0 ? 0f : Mathf.Max(x1 - x0, y1 - y0);
         }
@@ -359,11 +349,14 @@ namespace PhilsNetworks
         readonly List<Vector2> run = new List<Vector2>();
         readonly List<float> runT = new List<float>();
 
-        // A straight link from world point a to b, cut where a planet hides it. Colours shade from ca to cb.
-        // w: width in mockup pixels; glow: its alpha (0 for none) and width (times w). dash/gap in mockup pixels.
-        bool Line(Vector3d a, Vector3d b, Color ca, Color cb, float alpha, float w, float glow, float glowWidth, float dash = 0f, float gap = 0f)
+        // A straight link from world point a to b, cut where a planet hides it. Colour and alpha shade from ca at
+        // alphaA to cb at alphaB. w: width in mockup pixels; glow: its alpha (0 for none) and width (times w).
+        // dash/gap in mockup pixels.
+        bool Line(Vector3d a, Vector3d b, Color ca, Color cb, float alphaA, float alphaB, float w, float glow, float glowWidth, float dash = 0f, float gap = 0f)
         {
-            if (alpha <= 0f) return false;
+            if (alphaA <= 0f && alphaB <= 0f) return false;
+            ca.a = alphaA;
+            cb.a = alphaB;
             Vector3 sa = Project(a), sb = Project(b);
             int pieces;
             if (sa.z > 0f && sb.z > 0f)
@@ -385,20 +378,20 @@ namespace PhilsNetworks
                     if (run.Count == 0) { run.Add(cut[i]); runT.Add((float)i / pieces); }
                     run.Add(cut[i + 1]); runT.Add((float)(i + 1) / pieces);
                 }
-                else if (run.Count > 0) { any |= Flush(ca, cb, alpha, w, glow, glowWidth, dash, gap); run.Clear(); runT.Clear(); }
+                else if (run.Count > 0) { any |= Flush(ca, cb, w, glow, glowWidth, dash, gap); run.Clear(); runT.Clear(); }
             }
-            if (run.Count > 0) { any |= Flush(ca, cb, alpha, w, glow, glowWidth, dash, gap); run.Clear(); runT.Clear(); }
+            if (run.Count > 0) { any |= Flush(ca, cb, w, glow, glowWidth, dash, gap); run.Clear(); runT.Clear(); }
             return any;
         }
 
         // A visible stretch of a straight line: its first and last points are enough (it stays straight on screen).
-        bool Flush(Color ca, Color cb, float alpha, float w, float glow, float glowWidth, float dash, float gap)
+        bool Flush(Color ca, Color cb, float w, float glow, float glowWidth, float dash, float gap)
         {
             Vector2 p = run[0], q = run[run.Count - 1];
             float tp = runT[0], tq = runT[runT.Count - 1];
             float len = (q - p).magnitude;
             if (len < 0.5f) return false;
-            Color cp = Shade(ca, cb, tp, alpha), cq = Shade(ca, cb, tq, alpha);
+            Color cp = Color.Lerp(ca, cb, tp), cq = Color.Lerp(ca, cb, tq);
             if (dash <= 0f)
             {
                 if (glow > 0f) Glow(p, q, cp, cq, w * glowWidth * px / 2f, glow);
@@ -413,47 +406,6 @@ namespace PhilsNetworks
                 Band(a, b, Color.Lerp(cp, cq, s / len), Color.Lerp(cp, cq, e / len), w * px);
             }
             return true;
-        }
-
-        static Color Shade(Color a, Color b, float t, float alpha)
-        {
-            Color c = Color.Lerp(a, b, t);
-            c.a = alpha;
-            return c;
-        }
-
-        // An orbit, as a ring of short pieces; pieces behind a planet are left out. Returns true if any piece was drawn.
-        bool Ring(Orbit o, Color col, float alpha, float w)
-        {
-            const int N = 120;
-            double e = o.eccentricity;
-            Vector3d prevW = Vector3d.zero;
-            Vector3 prevS = Vector3.zero;
-            bool any = false;
-            var line = new List<Vector2>();
-            col.a = alpha;
-            for (int i = 0; i <= N; i++)
-            {
-                // Even steps of eccentric anomaly, so a long orbit isn't crowded at its low point.
-                double E = i * 2.0 * Math.PI / N;
-                double nu = 2.0 * Math.Atan2(Math.Sqrt(1.0 + e) * Math.Sin(E / 2.0), Math.Sqrt(1.0 - e) * Math.Cos(E / 2.0));
-                Vector3d pw = o.getPositionFromTrueAnomaly(nu);
-                Vector3 ps = Project(pw);
-                if (i > 0)
-                {
-                    bool vis = prevS.z > 0f && ps.z > 0f && !Hidden((prevW + pw) / 2.0);
-                    if (vis)
-                    {
-                        if (line.Count == 0) line.Add(prevS);
-                        line.Add(ps);
-                    }
-                    else if (line.Count > 0) { any |= Strip(line, col, w * px); line.Clear(); }
-                }
-                prevW = pw;
-                prevS = ps;
-            }
-            if (line.Count > 0) any |= Strip(line, col, w * px);
-            return any;
         }
 
         // ---- Pixels: GL quads in screen space ----
@@ -489,57 +441,6 @@ namespace PhilsNetworks
             gp.a *= strength; gq.a *= strength; ep.a = 0f; eq.a = 0f;
             V(p, gp); V(q, gq); V(q + n * half, eq); V(p + n * half, ep);
             V(p, gp); V(p - n * half, ep); V(q - n * half, eq); V(q, gq);
-        }
-
-        static readonly List<Vector2> normals = new List<Vector2>();
-
-        // A curved line through screen points, joined smoothly (each point's offset is the average of its two pieces').
-        static bool Strip(List<Vector2> pts, Color col, float w)
-        {
-            int n = pts.Count;
-            if (n < 2) return false;
-            normals.Clear();
-            for (int i = 0; i < n; i++)
-            {
-                Vector2 d0 = i > 0 ? (pts[i] - pts[i - 1]).normalized : Vector2.zero;
-                Vector2 d1 = i < n - 1 ? (pts[i + 1] - pts[i]).normalized : Vector2.zero;
-                Vector2 d = d0 + d1;
-                if (d.sqrMagnitude < 1e-6f) d = d1.sqrMagnitude > 0f ? d1 : d0;
-                d.Normalize();
-                Vector2 nn = new Vector2(-d.y, d.x);
-                if (i > 0 && i < n - 1)
-                {
-                    float cos = Vector2.Dot(nn, new Vector2(-d1.y, d1.x));
-                    nn *= cos > 0.5f ? 1f / cos : 2f;
-                }
-                normals.Add(nn);
-            }
-            float core = Mathf.Max(0f, w / 2f - 0.5f);
-            Color c = col, t = col;
-            if (w < 1f) c.a *= w;
-            t.a = 0f;
-            for (int i = 0; i < n - 1; i++)
-            {
-                Vector2 p = pts[i], q = pts[i + 1], np = normals[i], nq = normals[i + 1];
-                if ((q - p).sqrMagnitude < 1e-6f) continue;
-                V(p + np * core, c); V(q + nq * core, c); V(q - nq * core, c); V(p - np * core, c);
-                V(p + np * core, c); V(p + np * (core + 1f), t); V(q + nq * (core + 1f), t); V(q + nq * core, c);
-                V(p - np * core, c); V(q - nq * core, c); V(q - nq * (core + 1f), t); V(p - np * (core + 1f), t);
-            }
-            return true;
-        }
-
-        // A thin circle round a screen point.
-        static void Circle(Vector3 at, float radius, float w, Color col, float alpha)
-        {
-            var pts = new List<Vector2>(41);
-            for (int i = 0; i <= 40; i++)
-            {
-                float a = i * 2f * Mathf.PI / 40f;
-                pts.Add(new Vector2(at.x + Mathf.Cos(a) * radius, at.y + Mathf.Sin(a) * radius));
-            }
-            col.a = alpha;
-            Strip(pts, col, w);
         }
 
         // ---- Material ----
