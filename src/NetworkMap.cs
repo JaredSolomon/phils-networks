@@ -393,14 +393,13 @@ namespace PhilsNetworks
             ca.a = alphaA;
             cb.a = alphaB;
             Vector3 sa = Project(a), sb = Project(b);
-            int pieces;
+            int pieces = 48;
             if (sa.z > 0f && sb.z > 0f)
             {
                 float len = ((Vector2)sa - (Vector2)sb).magnitude;
                 if (len < 1.5f) return false;
-                pieces = Mathf.Clamp(Mathf.CeilToInt(len / (16f * px)), 1, 48);
+                if (len < 1e6f) pieces = Mathf.Clamp(Mathf.CeilToInt(len / (16f * px)), 1, 48);   // not when endless
             }
-            else pieces = 48;
             cut.Clear();
             for (int i = 0; i <= pieces; i++) cut.Add(i == 0 ? sa : i == pieces ? sb : Project(Vector3d.Lerp(a, b, (double)i / pieces)));
             bool any = false;
@@ -420,33 +419,71 @@ namespace PhilsNetworks
         }
 
         // A visible stretch of a straight line: its first and last points are enough (it stays straight on screen).
+        // Only its part on screen (plus a margin) is drawn, and a stretch with an end that isn't a finite number is left
+        // out (ScreenClip: a point just in front of the camera lands millions of pixels away or at infinity). Dashes
+        // are counted out, at most ScreenClip.MaxDashes, and keep their places however the stretch is cut.
         bool Flush(Color ca, Color cb, float w, float glow, float glowWidth, float dash, float gap)
         {
             Vector2 p = run[0], q = run[run.Count - 1];
             float tp = runT[0], tq = runT[runT.Count - 1];
-            float len = (q - p).magnitude;
-            if (len < 0.5f) return false;
+            switch (ScreenClip.Stretch(p.x, p.y, q.x, q.y, Screen.width, Screen.height, out double dx, out double dy, out double len, out double u0, out double u1))
+            {
+                case ScreenClip.Cut.Skip: return false;
+                case ScreenClip.Cut.OffScreen: return true;     // in view, just not on screen
+            }
             Color cp = Color.Lerp(ca, cb, tp), cq = Color.Lerp(ca, cb, tq);
             if (dash <= 0f)
             {
-                if (glow > 0f) Glow(p, q, cp, cq, w * glowWidth * px / 2f, glow);
-                Band(p, q, cp, cq, w * px);
+                Vector2 a = At(p, dx, dy, u0), b = At(p, dx, dy, u1);
+                Color c0 = Color.Lerp(cp, cq, (float)u0), c1 = Color.Lerp(cp, cq, (float)u1);
+                if (glow > 0f) Glow(a, b, c0, c1, w * glowWidth * px / 2f, glow);
+                Band(a, b, c0, c1, w * px);
                 return true;
             }
-            float on = dash * px, step = (dash + gap) * px;
-            for (float s = 0f; s < len; s += step)
-            {
-                float e = Mathf.Min(s + on, len);
-                Vector2 a = Vector2.Lerp(p, q, s / len), b = Vector2.Lerp(p, q, e / len);
-                Band(a, b, Color.Lerp(cp, cq, s / len), Color.Lerp(cp, cq, e / len), w * px);
-            }
+            double on = dash * px, step = (dash + gap) * px, from = u0 * len, to = u1 * len;
+            int count = ScreenClip.Dashes(from, to, step, out double first);
+            for (int i = 0; i < count; i++)
+                if (ScreenClip.Dash(i, first, step, on, from, to, out double s, out double e))
+                    Band(At(p, dx, dy, s / len), At(p, dx, dy, e / len), Color.Lerp(cp, cq, (float)(s / len)), Color.Lerp(cp, cq, (float)(e / len)), w * px);
             return true;
         }
+
+        static Vector2 At(Vector2 p, double dx, double dy, double u) => new Vector2((float)(p.x + dx * u), (float)(p.y + dy * u));
+
+        // ---- For the in-game check: a line worked out but not drawn, counting the corners it would send ----
+
+        static bool dry;
+        public static int DryCorners;
+
+        // A stretch from p to q on screen, drawn as a route's line (dashed when dash > 0) or as a network's.
+        public bool TryStretch(Vector2 p, Vector2 q, float dash, float gap)
+        {
+            run.Clear(); runT.Clear();
+            run.Add(p); runT.Add(0f);
+            run.Add(q); runT.Add(1f);
+            dry = true;
+            try { return Flush(Color.white, Color.white, 2f, dash > 0f ? 0f : 0.22f, 3f, dash, gap); }
+            finally { dry = false; run.Clear(); runT.Clear(); }
+        }
+
+        // A line between two world points, cut where planets hide it, as the last frame's camera sees it.
+        public bool TryLine(Vector3d a, Vector3d b, float dash, float gap)
+        {
+            if (cam == null) return false;
+            dry = true;
+            try { return Line(a, b, Color.white, Color.white, 1f, 1f, 2f, dash > 0f ? 0f : 0.22f, 3f, dash, gap); }
+            finally { dry = false; }
+        }
+
+        // The last frame's camera, and where it was in the world.
+        public Camera LastCamera => cam;
+        public Vector3d CameraAt => camPos;
 
         // ---- Pixels: GL quads in screen space ----
 
         static void V(Vector2 p, Color c)
         {
+            if (dry) { DryCorners++; return; }
             GL.Color(c);
             GL.Vertex3(p.x, p.y, 0f);
         }

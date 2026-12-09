@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.1 (not released)
+
+- Fixed: KSP could freeze for good in map view, as when a satellite entered
+  Minmus' sphere of influence. When a link passed just in front of the camera,
+  the control route's dashes were counted along a stretch hundreds of millions
+  of pixels long, and the count never ended. Lines are now cut to the screen
+  before they're drawn, dashes are counted out (a few thousand at most), and a
+  line with a point at infinity is left out. Lines on screen look as before.
+
 ## 0.2.0 (not released)
 
 - The rings round member ships and the network-coloured orbit lines are gone

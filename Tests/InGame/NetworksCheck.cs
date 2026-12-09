@@ -93,8 +93,12 @@ public class NetworksCheck : MonoBehaviour
         // ResearchBodies): expected for the old DENetworks record once DETweaks 1.6 is in.
         bool Orphan(string e) => e.Contains("Error: Cannot find a Module of typename 'DENetworks'") || e.Contains("Error: ScenarioModule is null.");
         int orphan = rest.Count(Orphan);
-        Check(rest.Count(e => !Orphan(e)) == 0,
-            $"no errors or exceptions during the rest of the check, apart from KSP's own {orphan} lines for the old DENetworks record (its mod gone)");
+        // KSP's own terrain lines when Set Orbit jumps the ship away from Kerbin ("PQS Kerbin: Restarted"), seen in run 6.
+        bool Terrain(string e) => e.Contains("@ PQ.") || e.Contains("PQS.UpdateEdgeNormals") || e.Contains("Error: PQS ") && e.Contains(": Restarted");
+        int terrain = rest.Count(e => !Orphan(e) && Terrain(e));
+        Check(rest.Count(e => !Orphan(e) && !Terrain(e)) == 0,
+            $"no errors or exceptions during the rest of the check, apart from KSP's own {orphan} lines for the old DENetworks record (its mod gone) " +
+            $"and {terrain} from its terrain after Set Orbit");
         W($"[NETWORKS-CHECK-DONE] {pass} pass, {fail} fail");
         yield return new WaitForSeconds(2f);
         Application.Quit();
@@ -144,6 +148,96 @@ public class NetworksCheck : MonoBehaviour
         float mine = atA ? l.AlphaA : l.AlphaB, other = atA ? l.AlphaB : l.AlphaA;
         int og = atA ? l.GroupB : l.GroupA;
         return og == RemoteTechNet.Home ? Near(mine, other, 0.001f) : other > 0 && Near(mine / other, ratio, 0.01f);
+    }
+
+    // Lines that run far off screen. Phil's KSP froze for good in 0.2.0 (12-09, a satellite into Minmus' SOI in map
+    // view): a route's dashes were counted along a stretch hundreds of millions of pixels long, where adding one more
+    // dash no longer moved the count on. Each line here is worked out without being drawn (the map counts the corners
+    // it would send) and must come back in about a millisecond, with a count only the screen's size limits.
+    void LineChecks(string where)
+    {
+        NetworkMap map = NetworkMap.Instance;
+        if (map == null || map.LastCamera == null)
+        {
+            Check(false, where + ": the map has drawn a frame to try lines against");
+            return;
+        }
+        float px = Mathf.Max(1f, Screen.height / 720f);
+        int dashFull = 12 * Mathf.CeilToInt(300f / (13f * px)), solidFull = 8 + 12;   // a band is 12 corners, a glow 8
+        int screenMost = 12 * Mathf.CeilToInt((Screen.width + Screen.height + 256f) / (13f * px)) + 40;
+        var mid = new Vector2(Screen.width / 2f, Screen.height / 2f);
+        var said = new List<string>();
+        double slowest = 0.0, fastestMost = 0.0;
+        bool allQuick = true, allBounded = true, allAsMeant = true;
+
+        // One try, three times over: how long it takes (the fastest of three must be under 2 ms, none over 50 ms) and
+        // how many corners it makes.
+        int Timed(Func<bool> line, out bool drew)
+        {
+            double best = double.MaxValue;
+            int corners = 0;
+            drew = false;
+            for (int i = 0; i < 3; i++)
+            {
+                NetworkMap.DryCorners = 0;
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                drew = line();
+                double ms = sw.Elapsed.TotalMilliseconds;
+                corners = NetworkMap.DryCorners;
+                best = Math.Min(best, ms);
+                slowest = Math.Max(slowest, ms);
+                if (ms > 50.0) allQuick = false;
+            }
+            fastestMost = Math.Max(fastestMost, best);
+            if (best > 2.0) allQuick = false;
+            return corners;
+        }
+
+        // A stretch on screen from p to q, as the control route draws it (dashes 7, gaps 6) and as a network's line
+        // (solid, with a glow). dashed, solid: the corners each should make (-1: some, within what the screen holds).
+        void Stretch(string name, Vector2 p, Vector2 q, int dashed, int solid)
+        {
+            int d = Timed(() => map.TryStretch(p, q, 7f, 6f), out bool _), s = Timed(() => map.TryStretch(p, q, 0f, 0f), out bool _);
+            bool ok = (dashed < 0 ? d > 0 && d <= screenMost : d == dashed) && (solid < 0 ? s > 0 && s <= solidFull : s == solid);
+            if (d > screenMost || s > screenMost) allBounded = false;
+            if (!ok) allAsMeant = false;
+            said.Add($"{name}: dashed {d}, solid {s} corners{(ok ? "" : " (not as meant)")}");
+        }
+
+        Stretch("on screen, 300 px", mid - new Vector2(150f, 0f), mid + new Vector2(150f, 0f), dashFull, solidFull);
+        Stretch("to 1e9 px", mid, mid + new Vector2(1e9f, 0f), -1, -1);
+        Stretch("to 1e12 px", mid, mid + new Vector2(1e12f, 0f), -1, -1);
+        Stretch("to 1e12 px, slanting", mid, mid + new Vector2(1e12f, -6e11f), -1, -1);
+        Stretch("across, -1e12 to 1e12 px", new Vector2(-1e12f, mid.y), new Vector2(1e12f, mid.y), -1, -1);
+        Stretch("to +Infinity", mid, new Vector2(float.PositiveInfinity, mid.y), 0, 0);
+        Stretch("to not a number", mid, new Vector2(float.NaN, float.NaN), 0, 0);
+        Stretch("both ends far off screen", new Vector2(1e12f, 1e12f), new Vector2(2e12f, 1e12f), 0, 0);
+
+        // Hops in the world close to the camera, through Line's cutting into pieces and its check for planets.
+        Camera c = map.LastCamera;
+        Vector3d at = map.CameraAt, f = c.transform.forward, r = c.transform.right;
+        MapObject target = PlanetariumCamera.fetch != null ? PlanetariumCamera.fetch.target : null;
+        double dist = target != null ? (ScaledSpace.ScaledToLocalSpace(target.transform.position) - at).magnitude : 1e8;
+        if (!(dist > 1.0)) dist = 1e8;
+        void Hop(string name, Vector3d a, Vector3d b)
+        {
+            int d = Timed(() => map.TryLine(a, b, 7f, 6f), out bool _), s = Timed(() => map.TryLine(a, b, 0f, 0f), out bool _);
+            if (d > 48 * screenMost || s > 48 * screenMost) allBounded = false;
+            Vector3 mp = c.WorldToScreenPoint(ScaledSpace.LocalToScaledSpace(Vector3d.Lerp(a, b, 0.5)));
+            said.Add($"{name} (its middle on screen at {mp.x:G3}, {mp.y:G3}, depth {mp.z:G3}): dashed {d}, solid {s} corners");
+        }
+        // From well in front to well behind, its middle just in front of the camera and off to one side.
+        Vector3d m1 = at + f * (dist * 1e-7) + r * (dist * 0.01);
+        Hop("through the camera's plane", m1 + f * (dist * 0.3), m1 - f * (dist * 0.3));
+        // Across the view just in front of the camera: both ends hundreds of millions of pixels out, either side.
+        Vector3d m2 = at + f * (dist * 1e-4);
+        Hop("across, just in front of the camera", m2 + r * (dist * 100.0), m2 - r * (dist * 100.0));
+
+        W($"{where}, lines worked out without drawing (screen {Screen.width}x{Screen.height}, the camera {dist / 1000.0:0} km from its target): " +
+          string.Join("; ", said.ToArray()) + $". Fastest of three, at most {fastestMost:0.000} ms; slowest try {slowest:0.000} ms");
+        Check(allQuick, $"{where}: every line off screen comes back quickly (fastest of three at most {fastestMost:0.000} ms, slowest try {slowest:0.000} ms)");
+        Check(allBounded, $"{where}: and makes no more than the screen holds");
+        Check(allAsMeant, $"{where}: a line on screen looks as before ({dashFull / 12} dashes over 300 px); lines out to 1e9 px, 1e12 px or across are drawn on screen; endless or not-a-number ones are left out");
     }
 
     // Frame times for a few seconds as things stand: the median, the slowest, and how many frames took over twice the
@@ -997,6 +1091,7 @@ public class NetworksCheck : MonoBehaviour
         View(kerbin.MapObject, 14000f, 30f, 30f);
         yield return new WaitForSeconds(2f);
         yield return Shot("13c-phil-size-network");
+        LineChecks("Tracking Station");
         yield return Frames("Tracking Station, your networks", 10f);
         float tsSlowest = slowestFrame;
         int tsReads = Perf.Refresh.Count;
@@ -1036,6 +1131,7 @@ public class NetworksCheck : MonoBehaviour
         w = NetworkMap.Instance?.Window;
         Check(w != null && w.IsOpen, "the window opens in flight map view");
         yield return Shot("15-flight-map-window");
+        LineChecks("flight map view");
         MapView.ExitMapView();
         yield return new WaitForSeconds(2f);
         Check(!NetworksPatch.Drawing && w != null && !w.IsOpen && NetworkMap.WindowWanted, "map view closed: nothing drawn, the window put away");
@@ -1047,6 +1143,10 @@ public class NetworksCheck : MonoBehaviour
 
         // ---- Speed in flight map view, then the active ship moved as the debug menu's Set Orbit does (Phil's stutter) ----
         yield return Frames("Flight map view, your networks", 10f);
+        // Garbage from drawing is judged here, before the jump: right after it KSP rebuilds Kerbin's terrain, and the
+        // whole-heap measure (the only one Unity's Mono has) takes that in too (run 6: 12 bytes a frame here, 5 KB after).
+        string drawBytes = Perf.Draw.BytesCount == 0 ? "not measured" : Perf.Draw.Bytes / Perf.Draw.BytesCount + " bytes a frame";
+        bool drawClean = Perf.Draw.BytesCount == 0 || Perf.Draw.Bytes / Perf.Draw.BytesCount < 256;
         int e2 = NetworksPatch.Errors, skipped2 = RemoteTechNet.Skipped;
         CelestialBody minmusNow = FlightGlobals.Bodies.First(b => b.bodyName == "Minmus");
         FlightGlobals.fetch.SetShipOrbit(minmusNow.flightGlobalsIndex, 0.0, minmusNow.Radius + 60000, 0.0, 0.0, 0.0, 0.0, 0.0);
@@ -1059,8 +1159,8 @@ public class NetworksCheck : MonoBehaviour
         Check(NetworksPatch.Errors == e2 && !NetworksPatch.GaveUp && NetworksPatch.Drawing && RtLines() == 0, "through Set Orbit: no map errors, the networks still drawn");
         Check(Perf.Refresh.Count >= 12 && Perf.Refresh.Count <= 24 && Perf.Draw.Count > 3 * Perf.Refresh.Count && Perf.Paths.Count <= Perf.Refresh.Count + 3,
             $"after Set Orbit: a read about every half second ({Perf.Refresh.Count}), and the focused ship's routes asked once a read ({Perf.Paths.Count}), not every frame ({Perf.Draw.Count})");
-        Check(Perf.Draw.BytesCount == 0 || Perf.Draw.Bytes / Perf.Draw.BytesCount < 256,
-            $"drawing a frame makes next to no garbage ({(Perf.Draw.BytesCount == 0 ? "not measured" : Perf.Draw.Bytes / Perf.Draw.BytesCount + " bytes a frame")}, {Perf.BytesHow})");
+        Check(drawClean, $"drawing a frame makes next to no garbage in flight map view ({drawBytes}; right after Set Orbit, with KSP rebuilding " +
+            $"terrain: {(Perf.Draw.BytesCount == 0 ? "not measured" : Perf.Draw.Bytes / Perf.Draw.BytesCount + " bytes a frame")}; {Perf.BytesHow})");
         // 0.2's own numbers from those ten seconds, before anything else adds to them.
         int reads2 = Math.Max(1, Perf.Refresh.Count), frames2 = Math.Max(1, Perf.Draw.Count);
         string new2 = $"0.2: a read {(Perf.Refresh.Ms - Perf.SpeedMs) / reads2:0.000} ms without DETweaks' link speeds (those {Perf.SpeedMs / reads2:0.000} ms a read, " +
