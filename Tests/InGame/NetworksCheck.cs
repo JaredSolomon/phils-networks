@@ -413,7 +413,9 @@ public class NetworksCheck : MonoBehaviour
         GamePersistence.SaveGame("persistent", SaveName, SaveMode.OVERWRITE);
 
         // ---- A save made with DETweaks' own Networks map: its DENetworks record, as Phil's save has it ----
-        uint Pid(string n) => HighLogic.CurrentGame.flightState.protoVessels.First(p => p.vesselName == n).persistentId;
+        // A ship's id from the save's ships, or (spawned in this scene, not saved yet) from the game's loaded ships.
+        uint Pid(string n) => HighLogic.CurrentGame.flightState.protoVessels.FirstOrDefault(p => p.vesselName == n)?.persistentId
+            ?? FlightGlobals.Vessels.First(v => v.vesselName == n).persistentId;
         string sfs = Path.Combine(KSPUtil.ApplicationRootPath, "saves", SaveName, "persistent.sfs");
         ConfigNode file = ConfigNode.Load(sfs);
         ConfigNode gameNode = file.GetNode("GAME");
@@ -959,7 +961,11 @@ public class NetworksCheck : MonoBehaviour
             && savedNets.All(n => n.GetValue("brightness") == "60" && !n.HasValue("orbitLines")) && Route(scen, "Science")?.GetValue("colour") == "0" && Route(scen, "Control")?.GetValue("colour") == "1",
             "saved again as version 2: each network at 60 %, no orbitLines, the routes' own records");
 
-        // ---- A network about Phil's size (19 relays): Minmus ships and the links to them, a ring in low orbit ----
+        // ---- A network about Phil's size (19 relays): Minmus ships and the links to them, a ring in low orbit. Spawned
+        // in the Space Center, as at the start (run 5: spawned in the Tracking Station, they weren't in the save's ships). ----
+        GamePersistence.SaveGame("persistent", SaveName, SaveMode.OVERWRITE);
+        HighLogic.LoadScene(GameScenes.SPACECENTER);
+        yield return Arrive(GameScenes.SPACECENTER, 4f);
         CelestialBody minmus = FlightGlobals.Bodies.First(b => b.bodyName == "Minmus");
         double ut = Planetarium.GetUniversalTime();
         string[] more = { "zz Minmus Signal I", "zz Minmus Signal II", "zz Minmus Signal III", "zz Kerbin-Minmus Link I", "zz Kerbin-Minmus Link II",
@@ -974,18 +980,13 @@ public class NetworksCheck : MonoBehaviour
         for (int i = 0; i < 3; i++)
             Spawn(more[5 + i], "NetRelay", new Orbit(0, 0, kerbin.Radius + 600000, 0, 0, i * 2 * Math.PI / 3, ut, kerbin), VesselType.Relay, id[more[5 + i]]);
         yield return new WaitForSeconds(1f);
+        GamePersistence.SaveGame("persistent", SaveName, SaveMode.OVERWRITE);
+        HighLogic.LoadScene(GameScenes.TRACKSTATION);
+        yield return Arrive(GameScenes.TRACKSTATION, 6f);
         sc = PhilsNetworksScenario.Instance;
         var minmusNet = new Network { Name = "zz Minmus", Colour = 5 };
         foreach (string n in more.Take(5)) minmusNet.Ships.Add(Pid(n));
         sc.Networks.Add(minmusNet);
-        // Saved, then the Tracking Station loaded again (by way of the Space Center), so RemoteTech registers the new ships
-        // as on any load.
-        GamePersistence.SaveGame("persistent", SaveName, SaveMode.OVERWRITE);
-        HighLogic.LoadScene(GameScenes.SPACECENTER);
-        yield return Arrive(GameScenes.SPACECENTER, 4f);
-        HighLogic.LoadScene(GameScenes.TRACKSTATION);
-        yield return Arrive(GameScenes.TRACKSTATION, 6f);
-        sc = PhilsNetworksScenario.Instance;
         cam = PlanetariumCamera.fetch;
         RemoteTechNet.ReadAt = -1f;
         RemoteTechNet.Refresh();
