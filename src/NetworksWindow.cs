@@ -6,7 +6,7 @@
 // brightness and links inside, and its ships (members first, then relays, then the rest), and Delete. "+ New
 // network" starts one; Suggestions (from the ships marked Relay) makes one in a click.
 //
-// Built from plain Unity UI pieces in the look Phil's mods share (see Look and Ui), once when it opens; the list is
+// Built from plain Unity UI pieces in KSP's own look (see Skin, Look and Ui), once when it opens; the list is
 // rebuilt only when what it shows changes (a network, a ship, a suggestion), never every frame. That's what keeps it
 // still: the old window (in DETweaks) re-measured itself every frame.
 
@@ -15,6 +15,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using KSP.UI;
+using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -22,8 +23,8 @@ namespace PhilsNetworks
 {
     public class NetworksWindow
     {
-        const float W = 386, TitleH = 46, HeadH = 50, FootH = 28, RowH = 36, Pad = 6, ScrollW = 10, MaxListH = 560;
-        const float RowW = W - 2 - ScrollW - 2 * Pad;
+        const float W = 400, TitleH = Ui.TitleH, HeadH = 34, FootH = 28, RowH = 32, Pad = 4, ScrollW = Ui.BarW + 2, MaxListH = 560;
+        const float RowW = W - 16 - ScrollW - 2 * Pad;
         const float Indent = 14, EdX = Pad + Indent, EdX0 = EdX + 14, EdW = RowW - Indent - 14 - 4;
         const string LockId = "PhilsNetworksWindow", TypingLockId = "PhilsNetworksTyping";
         const string Footer = "Kept in this save  ·  changes only what the map draws";
@@ -35,17 +36,17 @@ namespace PhilsNetworks
 
         readonly NetworkMap map;
         RectTransform root, listArea, content;
-        Text pillText, brightText, footText;
-        int pillShown = -1, brightShown = -1;     // what those two say, so they're only rewritten when it changes
+        TextMeshProUGUI brightText, footText;
+        int brightShown = -1;           // what it says, so it's only rewritten when it changes
         Btn close, mapNetworks, mapRemoteTech;
         Slider slider;                  // the open row's brightness, if a row is open
         CanvasGroup sliderLook;
         Func<int> sliderGet;
         DragMove move;
-        InputField nameField;
+        TMP_InputField nameField;
         Network naming;
         readonly List<Btn> buttons = new List<Btn>();
-        readonly List<KeyValuePair<Text, RemoteTechNet.Node>> orbitTexts = new List<KeyValuePair<Text, RemoteTechNet.Node>>();
+        readonly List<KeyValuePair<TextMeshProUGUI, RemoteTechNet.Node>> orbitTexts = new List<KeyValuePair<TextMeshProUGUI, RemoteTechNet.Node>>();
         readonly List<string> rows = new List<string>();
         string shownKey;
         bool uiHidden, locked, typingLocked, confirmDelete, suggestionsOpen;
@@ -120,41 +121,16 @@ namespace PhilsNetworks
             root.pivot = new Vector2(0.5f, 1f);     // placed by its top edge: opening a network grows it downwards
             winH = TitleH + HeadH + 200 + FootH;
             root.sizeDelta = new Vector2(W, winH);
-            Ui.Box(root, Look.Round(Look.Panel, Look.Line, 10), raycast: true);
+            move = Ui.Frame(root, "Networks", W, () => map.CloseFromWindow(), out close);
 
-            // Title bar: drags the window.
-            Ui.Slab(root, "TitleBar", 1, 1, W - 2, TitleH - 1, Look.Panel2, 9, Ui.Corners.Top);
-            Ui.Solid(Ui.Node(root, "TitleLine").At(1, TitleH - 1, W - 2, 1), Look.Line);
-            RectTransform handle = Ui.Node(root, "Drag").At(0, 0, W, TitleH);
-            Ui.Solid(handle, Color.clear, raycast: true);
-            move = handle.gameObject.AddComponent<DragMove>();
-            move.Target = root;
-            Ui.Picture(Ui.Node(root, "Logo").At(13, 11, 24, 24), Look.Logo, Look.Amber);
-            Ui.Label(Ui.Node(root, "Title").At(45, 0, 200, TitleH),
-                $"<color={Look.Html(Look.Ink3)}>Phil's</color> <b>Networks</b>", Look.Display, 19, Look.Ink);
-            RectTransform pill = Ui.Node(root, "Count").At(W - 48 - 104, 11, 104, 24);
-            Ui.Box(pill, Look.Round(Look.Panel3, Look.Panel3, 11));
-            pillText = Ui.Label(Ui.Node(pill, "Text").Stretch(), "", Look.Display, 14, Look.Ink2, TextAnchor.MiddleCenter);
-            pillShown = -1;
-            close = Btn.Make(root, "Close", W - 38, 8, 30, 30, () => map.CloseFromWindow())
-                .Skin(null, Look.Round(Look.Panel3, Look.Panel3, 6)).Colors(Look.Ink2, Look.Ink, Look.Ink).WithGlyph(Look.Cross, 12);
-
-            // MAP: your networks, or RemoteTech's own lines.
-            float y = TitleH + 4;
-            Ui.Label(Ui.Node(root, "MapLabel").At(14, y, 44, 40), "MAP", Look.Body, 11, Look.Ink3);
-            RectTransform seg = Ui.Node(root, "MapSwitch").At(68, y + 2, W - 14 - 68, 36);
-            Ui.Box(seg, Look.Round(Look.Void, Look.Line, 8));
-            float bw = (W - 14 - 68 - 8 - 2) / 2;
-            mapNetworks = Btn.Make(seg, "YourNetworks", 4, 4, bw, 28, () => SetLook(true))
-                .Skin(null, null, Look.Round(Look.Panel3, Look.Line2, 5)).Colors(Look.Ink2, Look.Ink, Look.Ink).WithLabel("Your networks", Look.Body, 13);
-            mapRemoteTech = Btn.Make(seg, "RemoteTechLines", 4 + bw + 2, 4, bw, 28, () => SetLook(false))
-                .Skin(null, null, Look.Round(Look.Panel3, Look.Line2, 5)).Colors(Look.Ink2, Look.Ink, Look.Ink).WithLabel("RemoteTech's lines", Look.Body, 13);
-            Ui.Solid(Ui.Node(root, "HeadLine").At(1, TitleH + HeadH - 1, W - 2, 1), Look.Line);
+            // What the map draws: your networks, or RemoteTech's own lines.
+            float bw = (W - 16 - 4) / 2;
+            mapNetworks = Btn.Make(root, "YourNetworks", 8, TitleH, bw, 26, () => SetLook(true)).WithLabel("Your networks", 13);
+            mapRemoteTech = Btn.Make(root, "RemoteTechLines", 8 + bw + 4, TitleH, bw, 26, () => SetLook(false)).WithLabel("RemoteTech's lines", 13);
 
             BuildList();
 
-            Ui.Solid(Ui.Node(root, "FootLine").At(1, 0, W - 2, 1), Look.Line);
-            footText = Ui.Label(Ui.Node(root, "Foot").At(14, 0, W - 28, FootH), Footer, Look.Body, 12, Look.Ink3);
+            footText = Ui.Label(Ui.Node(root, "Foot").At(14, 0, W - 28, FootH), Footer, 12, Look.Ink3);
 
             root.anchoredPosition = Clamped(sc.WindowPosition ?? DefaultPosition());
             root.SetAsLastSibling();
@@ -172,9 +148,9 @@ namespace PhilsNetworks
             track.anchorMax = new Vector2(1, 0.5f);
             track.sizeDelta = new Vector2(0, 4);
             track.anchoredPosition = Vector2.zero;
-            Ui.Box(track, Look.Round(Look.Panel3, Look.Panel3, 2));
+            Ui.Box(track, Look.Round(Color.black, Color.black, 2));
 
-            // The orange part runs from the track's left end to under the knob.
+            // The green part runs from the track's left end to under the knob.
             RectTransform fillArea = Ui.Node(area, "FillArea");
             fillArea.anchorMin = new Vector2(0, 0.5f);
             fillArea.anchorMax = new Vector2(1, 0.5f);
@@ -184,12 +160,12 @@ namespace PhilsNetworks
             fill.anchorMin = Vector2.zero;
             fill.anchorMax = new Vector2(0.5f, 1);
             fill.sizeDelta = new Vector2(16, 0);
-            Ui.Box(fill, Look.Round(Look.Amber, Look.Amber, 2));
+            Ui.Box(fill, Look.Round(Look.Accent, Look.Accent, 2));
 
             RectTransform handleArea = Ui.Node(area, "HandleArea").Stretch(8, 6, 8, 6);
             RectTransform knob = Ui.Node(handleArea, "Knob");
             knob.sizeDelta = new Vector2(16, 0);
-            RawImage ring = Ui.Picture(knob, Look.Disc, Look.Amber);
+            RawImage ring = Ui.Picture(knob, Look.Disc, Look.Accent);
             ring.raycastTarget = true;
             RectTransform inner = Ui.Node(knob, "Inner");
             inner.anchorMin = inner.anchorMax = inner.pivot = new Vector2(0.5f, 0.5f);
@@ -215,47 +191,9 @@ namespace PhilsNetworks
 
         void BuildList()
         {
-            listArea = Ui.Node(root, "List").At(1, TitleH + HeadH, W - 2, 100);
-            ScrollRect scroll = listArea.gameObject.AddComponent<ScrollRect>();
-            scroll.horizontal = false;
-            scroll.vertical = true;
-            scroll.movementType = ScrollRect.MovementType.Clamped;
-            scroll.inertia = false;
-            scroll.scrollSensitivity = 30;
-
-            RectTransform viewport = Ui.Node(listArea, "Viewport").Stretch(0, 0, ScrollW, 0);
-            Ui.Solid(viewport, Color.clear, raycast: true);    // so the wheel scrolls over gaps too
-            viewport.gameObject.AddComponent<RectMask2D>();
-            content = Ui.Node(viewport, "Content");
-            content.anchorMin = new Vector2(0, 1);
-            content.anchorMax = new Vector2(1, 1);
-            content.pivot = new Vector2(0.5f, 1);
-            content.anchoredPosition = Vector2.zero;
-            content.sizeDelta = Vector2.zero;
-
-            RectTransform bar = Ui.Node(listArea, "Scrollbar");
-            bar.anchorMin = new Vector2(1, 0);
-            bar.anchorMax = new Vector2(1, 1);
-            bar.pivot = new Vector2(1, 0.5f);
-            bar.offsetMin = new Vector2(-8, 8);
-            bar.offsetMax = new Vector2(-2, -8);
-            Ui.Box(bar, Look.Round(Look.Panel2, Look.Panel2, 2), raycast: true);
-            RectTransform knob = Ui.Node(bar, "Handle");
-            knob.offsetMin = knob.offsetMax = Vector2.zero;
-            Image knobImg = Ui.Box(knob, Look.Round(Look.Line2, Look.Line2, 2), raycast: true);
-            Scrollbar sb = bar.gameObject.AddComponent<Scrollbar>();
-            sb.transition = Selectable.Transition.None;
-            sb.targetGraphic = knobImg;
-            sb.handleRect = knob;
-            sb.direction = Scrollbar.Direction.BottomToTop;
-            var nav = sb.navigation;
-            nav.mode = Navigation.Mode.None;
-            sb.navigation = nav;
-
-            scroll.viewport = viewport;
-            scroll.content = content;
-            scroll.verticalScrollbar = sb;
-            scroll.verticalScrollbarVisibility = ScrollRect.ScrollbarVisibility.AutoHide;
+            listArea = Ui.Node(root, "List").At(8, TitleH + HeadH, W - 16, 100);
+            Ui.Box(listArea, Look.Well);
+            Ui.Scroll(listArea, out _, out content);
         }
 
         // Near the right-hand edge, under the toolbar's top.
@@ -327,14 +265,9 @@ namespace PhilsNetworks
                     if (slider.value != v) slider.SetValueWithoutNotify(v);
                     if (percent != brightShown) { brightShown = percent; Set(brightText, percent + "%"); }
                 }
-                if (sc.Networks.Count != pillShown)
-                {
-                    pillShown = sc.Networks.Count;
-                    Set(pillText, pillShown + (pillShown == 1 ? " network" : " networks"));
-                }
                 bool failed = NetworksPatch.GaveUp;
                 Set(footText, failed ? "Drawing failed this session: RemoteTech's own lines are back" : Footer);
-                footText.color = failed ? Look.Warn : Look.Ink3;
+                footText.color = failed ? Look.Warn : Look.Ink2;
                 if (!move.Dragging) SavePosition();
             }
             catch (Exception e)
@@ -348,7 +281,7 @@ namespace PhilsNetworks
             SetTypingLock(typing);
         }
 
-        static void Set(Text t, string s)
+        static void Set(TextMeshProUGUI t, string s)
         {
             if (t.text != s) t.text = s;
         }
@@ -363,7 +296,7 @@ namespace PhilsNetworks
                 .Where(n => n.Vessel != null && n.Vessel.vesselType != VesselType.Debris && n.Vessel.vesselType != VesselType.SpaceObject && n.Vessel.vesselType != VesselType.Flag)
                 .OrderBy(n => n.Name, StringComparer.OrdinalIgnoreCase).ToList();
             suggestions = Suggestions.Find();
-            foreach (KeyValuePair<Text, RemoteTechNet.Node> t in orbitTexts)
+            foreach (KeyValuePair<TextMeshProUGUI, RemoteTechNet.Node> t in orbitTexts)
                 if (t.Key != null) Set(t.Key, Suggestions.OrbitText(t.Value.Vessel));
         }
 
@@ -413,11 +346,11 @@ namespace PhilsNetworks
             sliderGet = null;
 
             // The focused ship's routes, always there: Science only while DETweaks gives its routes.
-            float y = Section("RoutesLabel", Pad, "ROUTES  ·  the ship in focus", false);
+            float y = Section("RoutesLabel", Pad, "Routes of the ship in focus", false);
             if (Routes.Available) y = RouteRow(sc.Science, OpenScience, "Science route", false, y);
             y = RouteRow(sc.Control, OpenControl, "Control route", true, y);
 
-            y = Section("NetworksLabel", y + 4, "YOUR NETWORKS", true);
+            y = Section("NetworksLabel", y + 4, "Your networks", true);
             for (int i = 0; i < sc.Networks.Count; i++)
             {
                 Network m = sc.Networks[i];
@@ -428,33 +361,31 @@ namespace PhilsNetworks
                     CommitName();
                     open = open == index ? -1 : index;
                     confirmDelete = false;
-                }).Skin(null, Look.Round(Look.Panel3, Look.Panel3, 7), Look.Round(Look.Panel2, Look.Line2, 7));
+                }).AsFlat();
                 row.On = on;
                 buttons.Add(row);
-                Ui.Picture(Ui.Node(row.Rt, "Dot").At(10, 12, 12, 12), Look.Disc, NetworkMap.Palette[m.Colour]);
-                Plain(Ui.Label(Ui.Node(row.Rt, "Name").At(32, 0, RowW - 32 - 104, RowH), NameOf(m), Look.Display, 16, Look.Ink));
-                Ui.Label(Ui.Node(row.Rt, "Count").At(RowW - 30 - 74, 0, 74, RowH), ShipCount(m.Ships.Count), Look.Body, 12, Look.Ink3, TextAnchor.MiddleRight);
-                Ui.Picture(Ui.Node(row.Rt, "Chevron").At(RowW - 24, 13, 10, 10), on ? Look.ChevronDown : Look.ChevronRight, Look.Ink2);
+                Ui.Picture(Ui.Node(row.Rt, "Dot").At(10, 10, 12, 12), Look.Disc, NetworkMap.Palette[m.Colour]);
+                Ui.Label(Ui.Node(row.Rt, "Name").At(32, 0, RowW - 32 - 104, RowH), NameOf(m), 14, Look.Ink).Plain();
+                Ui.Label(Ui.Node(row.Rt, "Count").At(RowW - 30 - 74, 0, 74, RowH), ShipCount(m.Ships.Count), 12, Look.Ink3, TextAlignmentOptions.Right);
+                Ui.Picture(Ui.Node(row.Rt, "Chevron").At(RowW - 24, 11, 10, 10), on ? Look.ChevronDown : Look.ChevronRight, Look.Ink2);
                 rows.Add($"network {NameOf(m)} ({NetworkMap.PaletteNames[m.Colour]}, {ShipCount(m.Ships.Count)}){(on ? " open" : "")}");
                 y += RowH;
                 if (on) y = Editor(sc, m, y);
             }
             if (sc.Networks.Count == 0)
             {
-                Ui.Label(Ui.Node(content, "NoNetworks").At(Pad + 6, y + 4, RowW - 12, 28), "No networks yet. Start one, or take a suggestion below.", Look.Body, 13, Look.Ink2);
+                Ui.Label(Ui.Node(content, "NoNetworks").At(Pad + 6, y + 4, RowW - 12, 28), "No networks yet. Start one, or take a suggestion below.", 13, Look.Ink2);
                 y += 34;
             }
 
-            Btn add = Ghost(content, "NewNetwork", Pad + 4, y + 6, 144, 30, "New network", () =>
+            Ghost(content, "NewNetwork", Pad + 4, y + 6, 124, 28, "New network", () =>
             {
                 CommitName();
                 sc.Networks.Add(new Network { Name = "New network", Colour = Suggestions.FreeColour(sc) });
                 open = sc.Networks.Count - 1;
                 confirmDelete = false;
             });
-            add.Label.rectTransform.Stretch(22, 0, 0, 0);
-            Ui.Picture(Ui.Node(add.Rt, "Plus").At(13, 10, 10, 10), Look.Plus, Look.Amber);
-            y += 6 + 30 + 10;
+                        y += 6 + 30 + 10;
 
             y = SuggestionList(sc, y);
 
@@ -462,10 +393,9 @@ namespace PhilsNetworks
             content.sizeDelta = new Vector2(0, contentH);
             float room = ((RectTransform)root.parent).rect.height - TitleH - HeadH - FootH - 40;
             float listH = Mathf.Max(Mathf.Min(contentH, MaxListH, room), 80);
-            listArea.At(1, TitleH + HeadH, W - 2, listH);
+            listArea.At(8, TitleH + HeadH, W - 16, listH);
             winH = TitleH + HeadH + listH + FootH;
             root.sizeDelta = new Vector2(W, winH);
-            root.Find("FootLine")?.GetComponent<RectTransform>()?.At(1, winH - FootH, W - 2, 1);
             root.Find("Foot")?.GetComponent<RectTransform>()?.At(14, winH - FootH, W - 28, FootH);
             root.anchoredPosition = Clamped(root.anchoredPosition);
         }
@@ -478,7 +408,7 @@ namespace PhilsNetworks
                 Ui.Solid(Ui.Node(content, name + "Line").At(Pad, y, RowW, 1), Look.Line);
                 y += 4;
             }
-            Ui.Label(Ui.Node(content, name).At(Pad + 10, y + 2, RowW - 20, 20), text, Look.Body, 11, Look.Ink3);
+            Ui.Label(Ui.Node(content, name).At(Pad + 10, y + 2, RowW - 20, 20), text, 13, Look.Accent, bold: true);
             return y + 24;
         }
 
@@ -491,15 +421,15 @@ namespace PhilsNetworks
                 CommitName();
                 open = open == id ? -1 : id;
                 confirmDelete = false;
-            }).Skin(null, Look.Round(Look.Panel3, Look.Panel3, 7), Look.Round(Look.Panel2, Look.Line2, 7));
+            }).AsFlat();
             row.On = on;
             buttons.Add(row);
             Color c = NetworkMap.RoutePalette[look.Colour];
             if (dashed)
-                for (int d = 0; d < 3; d++) Ui.Solid(Ui.Node(row.Rt, "Dash" + d).At(8 + d * 7, 16, 4, 4), c);
-            else Ui.Box(Ui.Node(row.Rt, "Line").At(8, 16, 18, 4), Look.Round(c, c, 2));
-            Ui.Label(Ui.Node(row.Rt, "Name").At(32, 0, RowW - 32 - 40, RowH), title, Look.Display, 16, Look.Ink);
-            Ui.Picture(Ui.Node(row.Rt, "Chevron").At(RowW - 24, 13, 10, 10), on ? Look.ChevronDown : Look.ChevronRight, Look.Ink2);
+                for (int d = 0; d < 3; d++) Ui.Solid(Ui.Node(row.Rt, "Dash" + d).At(8 + d * 7, 14, 4, 4), c);
+            else Ui.Box(Ui.Node(row.Rt, "Line").At(8, 14, 18, 4), Look.Round(c, c, 2));
+            Ui.Label(Ui.Node(row.Rt, "Name").At(32, 0, RowW - 32 - 40, RowH), title, 14, Look.Ink);
+            Ui.Picture(Ui.Node(row.Rt, "Chevron").At(RowW - 24, 11, 10, 10), on ? Look.ChevronDown : Look.ChevronRight, Look.Ink2);
             rows.Add($"route {title} ({NetworkMap.RoutePaletteNames[look.Colour]}){(on ? " open" : "")}");
             y += RowH;
             if (!on) return y;
@@ -509,9 +439,9 @@ namespace PhilsNetworks
             y = top;
             string says = dashed ? "Dashed line: the way RemoteTech sends this ship your commands."
                                  : "Solid line: the fastest way home for this ship's science (from DETweaks).";
-            Text note = Ui.Label(Ui.Node(content, "RouteNote").At(EdX0, y + 6, EdW, 10), says, Look.Body, 12, Look.Ink2, TextAnchor.UpperLeft);
-            y += 6 + Fit(note) + 2;
-            Small("ColourLabel", y, "COLOUR");
+            TextMeshProUGUI note = Ui.Label(Ui.Node(content, "RouteNote").At(EdX0, y + 6, EdW, 10), says, 12, Look.Ink2, TextAlignmentOptions.TopLeft).Wrap();
+            y += 6 + Ui.Fit(note) + 2;
+            Small("ColourLabel", y, "Color");
             y += 26;
             y = Swatches(NetworkMap.RoutePalette, NetworkMap.RoutePaletteNames, look.Colour, pick => look.Colour = pick, y);
             y = BrightnessRow(y, PhilsNetworksScenario.MaxRouteBrightness, () => look.Brightness, v => look.Brightness = v);
@@ -527,8 +457,7 @@ namespace PhilsNetworks
                 int p = c;
                 float x = EdX0 + c * 32;
                 if (c == chosen) Ui.Picture(Ui.Node(content, "Chosen").At(x, y, 32, 32), Look.Halo, Look.Ink);
-                Btn sw = Btn.Make(content, "Colour" + names[c], x + 4, y + 4, 24, 24, () => { CommitName(); pick(p); })
-                    .Skin(null, null);
+                Btn sw = Btn.Make(content, "Colour" + names[c], x + 4, y + 4, 24, 24, () => { CommitName(); pick(p); }).AsBare();
                 Ui.Picture(Ui.Node(sw.Rt, "Swatch").Stretch(), Look.Disc, palette[c]);
                 buttons.Add(sw);
             }
@@ -538,10 +467,10 @@ namespace PhilsNetworks
         // BRIGHTNESS: the open row's slider, from 20 % to max, and its value.
         float BrightnessRow(float y, int max, Func<int> get, Action<int> set)
         {
-            Small("BrightnessLabel", y, "BRIGHTNESS");
+            Small("BrightnessLabel", y, "Brightness");
             y += 22;
             BuildSlider(Ui.Node(content, "Brightness").At(EdX0, y + 6, EdW - 46 - 10, 28), PhilsNetworksScenario.MinBrightness, max, get, set);
-            brightText = Ui.Label(Ui.Node(content, "BrightnessValue").At(EdX0 + EdW - 46, y, 46, 40), get() + "%", Look.Display, 15, Look.Ink2, TextAnchor.MiddleRight);
+            brightText = Ui.Label(Ui.Node(content, "BrightnessValue").At(EdX0 + EdW - 46, y, 46, 40), get() + "%", 15, Look.Ink2, TextAlignmentOptions.Right);
             brightShown = get();
             return y + 40;
         }
@@ -552,12 +481,12 @@ namespace PhilsNetworks
             float top = y + 4;
             y = top;
 
-            Small("NameLabel", y, "NAME");
+            Small("NameLabel", y, "Name");
             y += 26;
             BuildNameField(m, y);
-            y += 34;
+            y += 30;
 
-            Small("ColourLabel", y, "COLOUR");
+            Small("ColourLabel", y, "Color");
             y += 26;
             y = Swatches(NetworkMap.Palette, NetworkMap.PaletteNames, m.Colour, pick => m.Colour = pick, y);
             y = BrightnessRow(y, PhilsNetworksScenario.MaxBrightness, () => m.Brightness, v => m.Brightness = v);
@@ -565,8 +494,8 @@ namespace PhilsNetworks
             Check("LinksInside", EdX0, y, 140, 30, "Links inside", m.Links, on => m.Links = on);
             y += 30;
 
-            Small("ShipsLabel", y, "SHIPS");
-            Ui.Label(Ui.Node(content, "ShipsCount").At(EdX0, y + 6, EdW, 16), m.Ships.Count + " of " + ships.Count, Look.Body, 11, Look.Ink3, TextAnchor.MiddleRight);
+            Small("ShipsLabel", y, "Ships");
+            Ui.Label(Ui.Node(content, "ShipsCount").At(EdX0, y + 6, EdW, 16), m.Ships.Count + " of " + ships.Count, 12, Look.Ink2, TextAlignmentOptions.Right);
             y += 26;
             IEnumerable<RemoteTechNet.Node> order = ships.OrderBy(n => m.Ships.Contains(n.Pid) ? 0 : n.Relay ? 1 : 2).ThenBy(n => n.Name, StringComparer.OrdinalIgnoreCase);
             foreach (RemoteTechNet.Node n in order)
@@ -579,15 +508,12 @@ namespace PhilsNetworks
                 if (other != null)
                 {
                     RectTransform tag = Ui.Node(content, "In" + pid);
-                    Text tt = Plain(Ui.Label(Ui.Node(tag, "Text").Stretch(7, 0, 7, 0), "in " + NameOf(other), Look.Body, 11, Look.Ink2, TextAnchor.MiddleCenter));
-                    tt.horizontalOverflow = HorizontalWrapMode.Overflow;
-                    tagW = Mathf.Min(Mathf.Ceil(tt.preferredWidth) + 14, EdW / 2);
+                    TextMeshProUGUI tt = Ui.Label(Ui.Node(tag, "Text").Stretch(4, 0, 4, 0), "in " + NameOf(other), 11, Look.Ink2, TextAlignmentOptions.Right).Plain();
+                    tagW = Mathf.Min(Ui.TextWidth(tt) + 10, EdW / 2);
                     tag.At(EdX0 + EdW - tagW, y + 23, tagW, 16);
-                    Ui.Box(tag, Look.Round(Look.Panel3, Look.Panel3, 7));
-                    tag.Find("Text").SetAsLastSibling();
                 }
-                Text orbit = Ui.Label(Ui.Node(content, "Orbit" + pid).At(EdX0 + 24, y + 22, EdW - 24 - tagW - (tagW > 0 ? 6 : 0), 18), Suggestions.OrbitText(n.Vessel), Look.Body, 12, Look.Ink3);
-                orbitTexts.Add(new KeyValuePair<Text, RemoteTechNet.Node>(Plain(orbit), n));
+                TextMeshProUGUI orbit = Ui.Label(Ui.Node(content, "Orbit" + pid).At(EdX0 + 24, y + 22, EdW - 24 - tagW - (tagW > 0 ? 6 : 0), 18), Suggestions.OrbitText(n.Vessel), 12, Look.Ink3);
+                orbitTexts.Add(new KeyValuePair<TextMeshProUGUI, RemoteTechNet.Node>(orbit.Plain(), n));
                 rows.Add($"  {(member ? "[x]" : "[ ]")} {n.Name}{(other != null ? " (in " + NameOf(other) + ")" : "")}");
                 y += 22 + 18 + 4;
             }
@@ -595,21 +521,19 @@ namespace PhilsNetworks
             y += 8;
             if (confirmDelete)
             {
-                Text q = Plain(Ui.Label(Ui.Node(content, "ConfirmText").At(EdX0, y, 160, 30), "Delete " + NameOf(m) + "?", Look.Body, 13, Look.Ink));
-                q.horizontalOverflow = HorizontalWrapMode.Overflow;
-                float qw = Mathf.Min(Mathf.Ceil(q.preferredWidth), EdW - 160);
-                q.horizontalOverflow = HorizontalWrapMode.Wrap;
+                TextMeshProUGUI q = Ui.Label(Ui.Node(content, "ConfirmText").At(EdX0, y, 160, 30), "Delete " + NameOf(m) + "?", 13, Look.Ink).Plain();
+                float qw = Mathf.Min(Ui.TextWidth(q) + 2, EdW - 160);
                 q.rectTransform.sizeDelta = new Vector2(qw, 30);
-                Amber(content, "DeleteYes", EdX0 + qw + 10, y + 1, 72, 28, "Delete", () =>
+                Main(content, "DeleteYes", EdX0 + qw + 10, y, 72, 28, "Delete", () =>
                 {
                     naming = null;
                     sc.Networks.Remove(m);
                     open = -1;
                     confirmDelete = false;
                 });
-                Ghost(content, "DeleteNo", EdX0 + qw + 10 + 80, y, 64, 30, "Keep", () => confirmDelete = false);
+                Ghost(content, "DeleteNo", EdX0 + qw + 10 + 78, y, 64, 28, "Keep", () => confirmDelete = false);
             }
-            else Ghost(content, "Delete", EdX0, y, 132, 30, "Delete network", () => { CommitName(); confirmDelete = true; });
+            else Ghost(content, "Delete", EdX0, y, 124, 28, "Delete network", () => { CommitName(); confirmDelete = true; });
             y += 30 + 12;
 
             Ui.Solid(Ui.Node(content, "EditLine").At(EdX, top, 2, y - 12 - top), Look.Line);
@@ -618,29 +542,9 @@ namespace PhilsNetworks
 
         void BuildNameField(Network m, float y)
         {
-            RectTransform box = Ui.Node(content, "Name").At(EdX0, y, EdW, 34);
-            box.gameObject.SetActive(false);    // so the field finds its text when it wakes
-            Image boxBg = Ui.Box(box, Look.Round(Look.Void, Look.Line2, 8), raycast: true);
-            Text text = Plain(Ui.Label(Ui.Node(box, "Text").Stretch(10, 0, 10, 0), "", Look.Body, 15, Look.Ink));
-            text.horizontalOverflow = HorizontalWrapMode.Overflow;
-            Text placeholder = Ui.Label(Ui.Node(box, "Placeholder").Stretch(10, 0, 10, 0), "Network name", Look.Body, 15, Look.Ink3);
-            nameField = box.gameObject.AddComponent<InputField>();
-            nameField.textComponent = text;
-            nameField.placeholder = placeholder;
-            nameField.targetGraphic = boxBg;
-            nameField.transition = Selectable.Transition.None;
-            nameField.lineType = InputField.LineType.SingleLine;
-            nameField.characterLimit = 40;
-            nameField.customCaretColor = true;
-            nameField.caretColor = Look.Amber;
-            nameField.selectionColor = new Color(1f, 0.65f, 0.17f, 0.35f);
-            var nav = nameField.navigation;
-            nav.mode = Navigation.Mode.None;
-            nameField.navigation = nav;
-            nameField.text = m.Name;
+            nameField = Ui.Field(Ui.Node(content, "Name").At(EdX0, y, EdW, 28), m.Name, "Network name", 40);
             naming = m;
             nameField.onEndEdit.AddListener(_ => CommitName());
-            box.gameObject.SetActive(true);
         }
 
         void CommitName()
@@ -657,16 +561,14 @@ namespace PhilsNetworks
             y += 4;
             bool unfolded = suggestionsOpen || sc.Networks.Count == 0;
             Btn head = Btn.Make(content, "Suggestions", Pad, y, RowW, 32, () => suggestionsOpen = !(suggestionsOpen || sc.Networks.Count == 0))
-                .Skin(null, null).Colors(Look.Ink2, Look.Ink, Look.Ink)
-                .WithLabel($"Suggestions from your relays ({suggestions.Count})", Look.Body, 12, align: TextAnchor.MiddleLeft);
-            head.Label.rectTransform.Stretch(24, 0, 0, 0);
+                .AsFlat().WithLabel($"Suggestions from your relays ({suggestions.Count})", 13, TextAlignmentOptions.Left, 24);
             Ui.Picture(Ui.Node(head.Rt, "Chevron").At(8, 12, 9, 9), unfolded ? Look.ChevronDown : Look.ChevronRight, Look.Ink2);
             buttons.Add(head);
             y += 32 + 2;
             if (!unfolded) return y;
             if (suggestions.Count == 0)
             {
-                Ui.Label(Ui.Node(content, "NoSuggestions").At(Pad + 6, y, RowW - 12, 28), "None right now: suggestions come from ships marked Relay.", Look.Body, 12, Look.Ink3);
+                Ui.Label(Ui.Node(content, "NoSuggestions").At(Pad + 6, y, RowW - 12, 28), "None right now: suggestions come from ships marked Relay.", 12, Look.Ink3);
                 return y + 32;
             }
 
@@ -676,21 +578,21 @@ namespace PhilsNetworks
                 Suggestion s = suggestions[j];
                 Network already = Suggestions.Already(sc, s);
                 RectTransform card = Ui.Node(content, "Suggestion" + j);
-                Ui.Box(card, Look.Round(Look.Hero, Look.Line, 7));
+                Ui.Box(card, Look.Well);
                 float cy = 8;
-                Text why = Plain(Ui.Label(Ui.Node(card, "Why").At(10, cy, tw, 10), s.Why, Look.Body, 13, Look.Ink, TextAnchor.UpperLeft));
-                cy += Fit(why) + 2;
-                Text names = Plain(Ui.Label(Ui.Node(card, "Ships").At(10, cy, tw, 10), string.Join(", ", s.Ships.Select(n => n.Name).ToArray()), Look.Body, 12, Look.Ink3, TextAnchor.UpperLeft));
-                cy += Fit(names) + 6;
+                TextMeshProUGUI why = Ui.Label(Ui.Node(card, "Why").At(10, cy, tw, 10), s.Why, 13, Look.Ink, TextAlignmentOptions.TopLeft).Plain().Wrap();
+                cy += Ui.Fit(why) + 2;
+                TextMeshProUGUI names = Ui.Label(Ui.Node(card, "Ships").At(10, cy, tw, 10), string.Join(", ", s.Ships.Select(n => n.Name).ToArray()), 12, Look.Ink3, TextAlignmentOptions.TopLeft).Plain().Wrap();
+                cy += Ui.Fit(names) + 6;
                 if (already != null)
                 {
-                    Text note = Plain(Ui.Label(Ui.Node(card, "Already").At(10, cy, tw, 10), "Already your network \"" + NameOf(already) + "\"", Look.Body, 12, Look.Ink3, TextAnchor.UpperLeft));
-                    cy += Fit(note) + 8;
+                    TextMeshProUGUI note = Ui.Label(Ui.Node(card, "Already").At(10, cy, tw, 10), "Already your network \"" + NameOf(already) + "\"", 12, Look.Ink3, TextAlignmentOptions.TopLeft).Plain().Wrap();
+                    cy += Ui.Fit(note) + 8;
                 }
                 else
                 {
                     Suggestion take = s;
-                    Amber(card, "Make" + j, 10, cy, 120, 28, "Make network", () =>
+                    Main(card, "Make" + j, 10, cy, 120, 28, "Make network", () =>
                     {
                         CommitName();
                         Suggestions.Make(sc, take);
@@ -709,51 +611,31 @@ namespace PhilsNetworks
         // ---- Pieces ---------------------------------------------------------------------------
 
         void Small(string name, float y, string text) =>
-            Ui.Label(Ui.Node(content, name).At(EdX0, y + 6, EdW, 16), text, Look.Body, 11, Look.Ink3);
+            Ui.Label(Ui.Node(content, name).At(EdX0, y + 6, EdW, 16), text, 11, Look.Ink3);
 
         // A tick box and its words, all one button.
         void Check(string name, float x, float y, float w, float h, string text, bool on, Action<bool> set)
         {
-            Btn b = Btn.Make(content, name, x, y, w, h, () => { CommitName(); set(!on); }).Skin(null, null);
+            Btn b = Btn.Make(content, name, x, y, w, h, () => { CommitName(); set(!on); }).AsBare();
             float by = (h - 16) / 2;
-            Ui.Box(Ui.Node(b.Rt, "Box").At(0, by, 16, 16), on ? Look.Round(Look.Amber, Look.Amber, 4) : Look.Round(Look.Void, Look.Line2, 4));
-            if (on) Ui.Picture(Ui.Node(b.Rt, "Tick").At(2, by + 2, 12, 12), Look.Tick, Look.AmberInk);
-            Plain(Ui.Label(Ui.Node(b.Rt, "Text").At(24, 0, w - 24, h), text, Look.Body, 13, Look.Ink));
+            Ui.Box(Ui.Node(b.Rt, "Box").At(0, by, 16, 16), Look.Solid);
+            if (on) Ui.Picture(Ui.Node(b.Rt, "Tick").At(2, by + 2, 12, 12), Look.Tick, Look.Accent);
+            Ui.Label(Ui.Node(b.Rt, "Text").At(24, 0, w - 24, h), text, 13, Look.Ink).Plain();
             buttons.Add(b);
         }
 
         Btn Ghost(RectTransform parent, string name, float x, float y, float w, float h, string text, Action click)
         {
-            Btn b = Btn.Make(parent, name, x, y, w, h, click)
-                .Skin(Look.Round(Look.Panel2, Look.Line2, 7), Look.Round(Look.Panel2, Look.AmberLine, 7))
-                .Colors(Look.Ink2, Look.Ink, Look.Ink).WithLabel(text, Look.Body, 13);
+            Btn b = Btn.Make(parent, name, x, y, w, h, click).WithLabel(text, 13);
             buttons.Add(b);
             return b;
         }
 
-        Btn Amber(RectTransform parent, string name, float x, float y, float w, float h, string text, Action click)
+        Btn Main(RectTransform parent, string name, float x, float y, float w, float h, string text, Action click)
         {
-            Btn b = Btn.Make(parent, name, x, y, w, h, click)
-                .Skin(Look.Round(Look.Amber, Look.Amber, 7), Look.Round(Look.AmberHover, Look.AmberHover, 7))
-                .Colors(Look.AmberInk, Look.AmberInk, Look.AmberInk).WithLabel(text, Look.Body, 13, FontStyle.Bold);
+            Btn b = Btn.Make(parent, name, x, y, w, h, click).WithLabel(text, 13);
             buttons.Add(b);
             return b;
-        }
-
-        // Names typed by the player are shown as typed, never read as formatting.
-        static Text Plain(Text t)
-        {
-            t.supportRichText = false;
-            return t;
-        }
-
-        // Sets a wrapped label's height to its text's; returns it.
-        static float Fit(Text t)
-        {
-            t.verticalOverflow = VerticalWrapMode.Overflow;
-            float h = Mathf.Ceil(t.preferredHeight);
-            t.rectTransform.sizeDelta = new Vector2(t.rectTransform.sizeDelta.x, h);
-            return h;
         }
 
         static string NameOf(Network m) => string.IsNullOrEmpty(m.Name) ? "New network" : m.Name;
