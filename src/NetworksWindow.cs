@@ -654,7 +654,8 @@ namespace PhilsNetworks
 
         void SetLock(bool want)
         {
-            if (want == locked) return;
+            // Checked against KSP's own record, so a lock another mod cleared is put back.
+            if (want == locked && (!want || InputLockManager.GetControlLock(LockId) != ControlTypes.None)) return;
             if (want) InputLockManager.SetControlLock(WindowLock, LockId);
             else InputLockManager.RemoveControlLock(LockId);
             locked = want;
@@ -662,7 +663,7 @@ namespace PhilsNetworks
 
         void SetTypingLock(bool want)
         {
-            if (want == typingLocked) return;
+            if (want == typingLocked && (!want || InputLockManager.GetControlLock(TypingLockId) != ControlTypes.None)) return;
             if (want) InputLockManager.SetControlLock(TypingLock, TypingLockId);
             else InputLockManager.RemoveControlLock(TypingLockId);
             typingLocked = want;

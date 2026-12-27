@@ -2,6 +2,7 @@
 
 ## Fork, unreleased
 
+- The window takes its input lock back if another mod clears it.
 - The Networks window use KSP's own graphics, font and text colors, so they look like other KSP windows and
   follow UI themes such as ZTheme.
 - Plainer: no banner title bars, count badges or all-capitals labels. Every function is still there.
